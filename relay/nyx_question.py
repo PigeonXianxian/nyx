@@ -39,6 +39,8 @@ BULLET = re.compile(r"^([·•▪*+-]|\d{1,2}[.)])\s")
 SIDE = re.compile(r"^\s*[│┃▏▎]\s?")   # the bar down the side of a box's words
 # Claude Code's own status line, at the foot of the screen: "✻ Waiting for API response · will retry in 3s" (not a turn's end: "✻ Baked for 4s")
 SPIN = re.compile(r"^[·✢✳✶✻✽*]\s+(?!\S+ for \d)\S")
+# the clock of an agent at work ("3m 10s · ↓ 78.0k tokens", "(20s · ↓ 1.8k tokens · thought for 7s)"): it runs while the box stands
+CLOCK = re.compile(r"(?:\d+[hms] )*\d+[hms] · [↓↑] [\d.]+[kM]? tokens(?: · thought for (?:\d+[hms] ?)+)?")
 ALL_KEYS = ["Up", "Down", "Left", "Right", "Enter", "Escape", "Space", "Tab"]
 
 
@@ -50,10 +52,12 @@ def cells(s):
 def input_box(lines):
     """The input box is at the foot: a ─── rule, the ❯ line, the lines its words run on to (a long message wraps; a
     picture adds an "[image] …" line), and the closing rule near the foot, with no key hints of a question under it or in it.
-    Then nobody is being asked anything."""
+    Then nobody is being asked anything. Under the closing rule are Claude Code's status lines, and while agents run in the
+    background the list of them ("● main", "◯ general-purpose  Searching …  3m 10s · ↓ 78.0k tokens"): a window with five
+    of them has nine lines there, and the input box was taken for a question nobody could answer."""
     L = [l for l in lines if l.strip()]
     n = len(L)
-    for j in range(n - 1, max(-1, n - 8), -1):   # the lower rule: only the status lines come after it
+    for j in range(n - 1, max(-1, n - 25), -1):   # the lower rule: only the status lines come after it
         if not L[j].startswith("───"):
             continue
         if any(HINT.search(x) for x in L[j + 1:]):
@@ -164,8 +168,10 @@ def read_dialog(pane, raw=False):
     m = re.search(r"Enter to (\w+)", hint)
     enter = m[1] if m else ""
     does = "toggle" if re.search(r"Space to", hint) else "adjust" if re.search(r"←|→", hint) else "enter" if enter else ""
-    # a box of rows is one box wherever its cursor is (its foot changes with the row, its values as they are set)
-    sig = hashlib.sha1(json.dumps([[x["t"] for x in text], [(o["n"], o["label"]) for o in options if not o["own"]],
+    # a box of rows is one box wherever its cursor is (its foot changes with the row, its values as they are set);
+    # a screen as it stands is the same screen while its clocks run (a spinner's word, "3m 10s · ↓ 78.0k tokens")
+    steady = (lambda t: CLOCK.sub("…", t)) if sure else (lambda t: "✻" if SPIN.match(t) else re.sub(r"\d+", "#", t))
+    sig = hashlib.sha1(json.dumps([[steady(x["t"]) for x in text], [(o["n"], o["label"]) for o in options if not o["own"]],
                                    [r["label"] for r in rows] if rows else hint], ensure_ascii=False).encode()).hexdigest()[:12]
     out = {"text": text[-40:], "options": options, "rows": rows, "hint": hint, "keys": keys, "enter": enter,
            "does": does if rows else "", "above": above, "sig": sig}

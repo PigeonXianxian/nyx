@@ -132,6 +132,25 @@ class ReadDialog(unittest.TestCase):
         for n in ("permission.txt", "question.txt", "review.txt", "model-switch.txt", "rows-toggle.txt", "tall-review.txt", "session-paused.txt"):
             self.assertEqual(read_dialog(screen(n), raw=True), read_dialog(screen(n)), n)
 
+    def test_background_agents_under_the_input_box(self):
+        # 2.1.329: five agents at work put nine lines under the input box's closing rule; it is still the input box
+        s = screen("background-tasks.txt")
+        self.assertTrue(input_box(s.splitlines()))
+        self.assertIsNone(read_dialog(s, raw=True))
+        self.assertEqual(box_text(s), "")
+
+    def test_a_screen_with_clocks_on_it_is_the_same_screen(self):
+        # a screen as it stands, with agents' clocks running on it: a tap a few seconds later is still a tap on it
+        s = screen("unknown-box.txt").rstrip() + "\n\n  ◯ general-purpose  Searching a benchmark      3m 9s · ↓ 73.7k tokens\n"
+        q = read_dialog(s, raw=True)
+        self.assertTrue(q["raw"])
+        later = s.replace("3m 9s · ↓ 73.7k tokens", "3m 12s · ↓ 74.1k tokens") + "\u2736 Pondering… (21s · ↓ 1.9k tokens)\n"
+        self.assertEqual(q["sig"], read_dialog(later, raw=True)["sig"])
+        self.assertNotEqual(q["sig"], read_dialog(s.replace("Something new", "Something else"), raw=True)["sig"])
+        # a box the reader knows keeps its numbers (a second prompt that differs only in them is another prompt)
+        p = screen("permission.txt")
+        self.assertNotEqual(read_dialog(p)["sig"], read_dialog(p.replace("1 hello", "2 hello"))["sig"])
+
     def test_a_line_the_window_broke_is_one_paragraph(self):
         q = read_dialog(screen("model-switch.txt"))
         para = next(t["t"] for t in q["text"] if t["t"].startswith("Fable 5.2's safeguards flagged"))
