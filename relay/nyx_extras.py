@@ -227,8 +227,10 @@ def register(app, g):
                 conn.commit()
             finally:
                 conn.close()
+            return True
         except sqlite3.Error as e:
             print(f"[nyx] couldn't mark message {mid}: {e}")
+            return False
 
     async def routed(subs, payload):
         if subs is g["plugin_subs"] and NOTE_ROUTE["fn"]:
@@ -237,9 +239,9 @@ def register(app, g):
                 will = NOTE_ROUTE["will"](payload) if NOTE_ROUTE["will"] else True
             except Exception:
                 will = False
+            if will and mid is not None and not await asyncio.to_thread(mark, mid, "gpt"):
+                will = False   # not marked, so the window's catch-up could hand it over again: it goes to the window instead
             if will:
-                if mid is not None:
-                    await asyncio.to_thread(mark, mid, "gpt")
                 try:
                     if await NOTE_ROUTE["fn"](payload):
                         return

@@ -1401,14 +1401,16 @@ def register(app, g, x):
         pre = prefix.pop(tab0, None)   # just back from GPT: what was said there goes in first, with these words
         if pre:
             text = pre + "\n\n" + SWITCH_END + "\n\n" + text
+        went = {}
         try:
-            return await say_claude(sid, text)
+            return await say_claude(sid, text, went)
         except BaseException:
-            if pre and tab0 not in prefix:   # it didn't go in: the hand-over waits for the next words
+            if pre and not went and tab0 not in prefix:   # it didn't go in (nor wait to): the hand-over waits for the next words
                 prefix[tab0] = pre
             raise
 
-    async def say_claude(sid, text):
+    async def say_claude(sid, text, went=None):
+        went = went if went is not None else {}
         name = await win(sid)   # the tab's window; the main one when the page doesn't say
         st = await asyncio.to_thread(claude_busy, name)
         if st.get("state") == "offline":
@@ -1419,16 +1421,19 @@ def register(app, g, x):
         tab = sid or str(session_meta(name).get("sessionId") or "")
         if not input_box_showing(pane) or held.get(tab):   # a question is up (or others wait before it): it goes in once that is answered (held_watch)
             hold(tab, text)
+            went["in"] = True
             await tell_question(name, tab)
             return {"ok": True, "held": True}
-        went = await submit(name, text)
-        if went == "dialog":   # a question came up just as it went in: make sure of it once that is answered
+        r = await submit(name, text)
+        if r in ("sent", "dialog"):
+            went["in"] = True
+        if r == "dialog":   # a question came up just as it went in: make sure of it once that is answered
             hold(tab, text, check=True)
             await tell_question(name, tab)
             return {"ok": True, "held": True, "check": True}
-        if went == "stuck":
+        if r == "stuck":
             raise HTTPException(status_code=504, detail="it is still in the window's input box; Enter didn't take")
-        if went == "gone":
+        if r == "gone":
             raise HTTPException(status_code=503, detail="the window isn't open")
         await broadcast(g["app_subs"], {"type": "typing", "active": True, "sid": tab})
         return {"ok": True, "queued": st.get("state") == "busy"}
