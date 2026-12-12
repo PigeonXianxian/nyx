@@ -149,6 +149,15 @@ def register(app, g, x):
     open_side, close_side, side_picks, MAX_WINDOWS = x["open_side"], x["close_side"], x["side_picks"], x["MAX_WINDOWS"]
     window_room = x["window_room"]
     side_pending = {}   # sid -> {"model": …, "effort": …} waiting for a side window to be quiet
+    CX = {}   # the GPT tabs (nyx_codex.py), mounted at the end: a route asks CX["owns"](sid) and hands a GPT tab's request there
+    prefix = {}   # sid -> the hand-over a Claude tab is given with your next message, after a switch back from GPT
+    SWITCH_MARK, SWITCH_END = "(Nyx \u00b7 model switch)", "(Nyx \u00b7 end of the hand-over)"
+
+    def gpt(sid):
+        """The Codex thread a tab runs now, or None. "" is the main tab."""
+        if not CX:
+            return None
+        return CX["owns"](sid or str(session_meta().get("sessionId") or ""))
 
     async def win(sid):
         """A tab's window by its session id ("" = the main one); 404 if that session isn't open in any window."""
@@ -364,8 +373,15 @@ def register(app, g, x):
     async def state(name=TMUX):
         await refresh()
         st = await asyncio.to_thread(window_state, name)
-        st.update(models=models(), limits=limits(), plan=plan_name(), modes=[{"id": k, "name": n} for k, n, _ in MODES],
-                  limits_at=probe["usage_at"] or None, probe_error=probe["err"] or None)
+        ms = [dict(m, engine="claude") for m in models()]
+        if CX:
+            try:
+                await CX["models"]()
+                ms += [m for m in CX["all_models"]() if m.get("engine") == "codex"]
+            except Exception:
+                pass
+        st.update(models=ms, limits=limits(), plan=plan_name(), modes=[{"id": k, "name": n} for k, n, _ in MODES],
+                  limits_at=probe["usage_at"] or None, probe_error=probe["err"] or None, engine="claude")
         return st
 
     async def enrich(m, name=TMUX):
@@ -593,6 +609,8 @@ def register(app, g, x):
         check_auth(request)
         if backend() == "codex":
             raise HTTPException(status_code=404, detail="Claude Code only")
+        if gpt(sid):
+            return await CX["state"](sid or str(session_meta().get("sessionId") or ""))
         return await state(await win(sid))
 
     @app.get("/app/cc/commands")
@@ -617,6 +635,14 @@ def register(app, g, x):
         check_auth(request)
         b = await request.json()
         mid = str(b.get("model") or "").strip()
+        tab = str(b.get("sid") or "") or str(session_meta().get("sessionId") or "")
+        if CX and (gpt(tab) or CX["is_gpt"](mid)):
+            if not gpt(tab) and not await asyncio.to_thread(window_of, tab):
+                raise HTTPException(status_code=404, detail="that session isn't open in a window")
+            r = await CX["set_model"](tab, mid, b.get("effort"))
+            if b.get("note") and r.get("confirmed"):
+                await say(f"/model {mid}  \u2192  set", sid=r.get("sid") or tab)
+            return r
         name = await win(b.get("sid"))
         await refresh(wait=12)
         if mid not in {m["id"] for m in models()}:
@@ -635,6 +661,11 @@ def register(app, g, x):
         check_auth(request)
         b = await request.json()
         lv = str(b.get("level") or "").strip().lower()
+        if gpt(b.get("sid")):
+            r = CX["set_effort"](b.get("sid") or str(session_meta().get("sessionId") or ""), lv)
+            if b.get("note"):
+                await say(f"/effort {lv}  \u2192  set", sid=b.get("sid") or "")
+            return r
         if lv not in LEVELS:
             raise HTTPException(status_code=400, detail="effort is one of " + ", ".join(LEVELS))
         name = await win(b.get("sid"))
@@ -652,6 +683,11 @@ def register(app, g, x):
         check_auth(request)
         b = await request.json()
         md = str(b.get("mode") or "").strip()
+        if gpt(b.get("sid")):
+            r = CX["set_mode"](b.get("sid") or str(session_meta().get("sessionId") or ""), md)
+            if b.get("note"):
+                await say(f"/mode {md}  \u2192  set", sid=b.get("sid") or "")
+            return r
         if md not in FOOT.values() or md == "bypassPermissions":
             raise HTTPException(status_code=400, detail="mode is one of " + ", ".join(k for k, _, _ in MODES))
         name = await win(b.get("sid"))
@@ -700,6 +736,8 @@ def register(app, g, x):
         name, args = parse_cmd(text)
         if not name or name not in TERMINAL or "\n" in text or len(text) > 400 or any(ord(c) < 32 for c in text):
             raise HTTPException(status_code=400, detail="not a terminal command")
+        if gpt(b.get("sid")):
+            raise HTTPException(status_code=400, detail="a GPT tab has no terminal to type that into")
         wsid = str(b.get("sid") or "")
         wn = await win(wsid)
         if not await ready(name=wn):
@@ -886,6 +924,16 @@ def register(app, g, x):
     async def cc_sessions(request: Request):
         check_auth(request)
         ws = await asyncio.to_thread(scan_sessions)
+        if CX:
+            ws = [w for w in ws if CX["root_of"](w["sid"]) == w["sid"]]
+            for w in ws:
+                w["engine"] = CX["engine_of"](w["sid"])
+            try:
+                have = {w["sid"] for w in ws}
+                ws += [w for w in await CX["sessions"]() if w["sid"] not in have]
+                ws.sort(key=lambda w: w["last"] or "9", reverse=True)
+            except Exception:
+                pass
         d = meta_load()
         gids = {x["id"] for x in d["groups"]}
         for w in ws:
@@ -909,6 +957,8 @@ def register(app, g, x):
             t = str(b.get("title") or "").strip().replace("\n", " ")[:80]
             if t:
                 it["title"] = t
+                if CX:
+                    asyncio.get_running_loop().create_task(CX["rename"](sid, t))
                 f = CLAUDE_PROJECT / f"{sid}.jsonl"
                 if f.exists():   # the record Claude Code's own /rename writes, so VS Code shows the same name
                     with f.open("a", encoding="utf-8") as fh:
@@ -978,6 +1028,13 @@ def register(app, g, x):
         gid = b.get("group")
         if gid and gid not in {x["id"] for x in meta_load()["groups"]}:
             raise HTTPException(status_code=404, detail="no such group")
+        if b.get("alongside") and CX and CX["is_gpt"](str(b.get("model") or "")):   # a GPT tab
+            sid = await CX["open_new"](str(b["model"]), b.get("effort") or None, b.get("mode") or None)
+            if gid:
+                d = meta_load()
+                d["items"].setdefault(sid, {})["group"] = gid
+                meta_save(d)
+            return {"ok": True, "sid": sid, "alongside": True, "engine": "codex"}
         if b.get("alongside"):
             _, sid = await open_side()
             if gid and SID_RE.match(sid):
@@ -1045,6 +1102,13 @@ def register(app, g, x):
                 s = s or ""
                 s = re.sub(r"<(ide_selection|ide_opened_file|system-reminder)\b[^>]*>.*?</\1>", "", s, flags=re.S)   # what the editor or harness tucked in
                 s = re.sub(r"</?pasted_content\b[^>]*>\n?", "", s).strip()   # something pasted: keep the words, drop the wrapper
+                if s.startswith(SWITCH_MARK):   # the hand-over after a switch back from GPT: the divider says it; your words follow it
+                    add("note", "ai", "handed over", j, handover=True)
+                    rest = s.split(SWITCH_END, 1)[1].strip() if SWITCH_END in s else ""
+                    if rest:
+                        body, dev = split_mark(rest)
+                        add("user", "human", body.strip(), j + 1, **dev)
+                    return
                 if "<command-name>" in s:
                     nm, ar = NAME_RE.search(s), ARGS_RE.search(s)
                     last_cmd[0] = (nm.group(1) if nm else "").lstrip("/")
@@ -1211,7 +1275,20 @@ def register(app, g, x):
         for w in ws:
             if w["sid"]:
                 read_log(w["sid"])   # (cheap once read: only what's new)
-        return [{"sid": w["sid"], "main": w["main"], "title": title_of(w["sid"], items) if w["sid"] else ""} for w in ws]
+        out = [{"sid": w["sid"], "main": w["main"], "title": title_of(w["sid"], items) if w["sid"] else "",
+                "engine": CX["engine_of"](w["sid"]) if CX and w["sid"] else "claude"} for w in ws]
+        if CX:
+            try:
+                for w in CX["windows"]():
+                    o = next((o for o in out if o["sid"] == w["sid"]), None)
+                    if o:   # a Claude window whose tab runs on GPT now (the main one stays open)
+                        o.update(engine=w["engine"], model=w.get("model"))
+                    else:
+                        w["title"] = (items.get(w["sid"]) or {}).get("title") or w["title"]
+                        out.append(w)
+            except Exception:
+                pass
+        return out
 
     @app.get("/app/cc/where")
     async def cc_where(request: Request):
@@ -1231,7 +1308,14 @@ def register(app, g, x):
         sid = sid or cur
         if not SID_RE.match(sid):
             raise HTTPException(status_code=404, detail="no window yet")
+        if CX and (CX["chained"](sid) or CX["owns"](sid)):   # a GPT tab, or one that has switched engine: its segments in turn
+            return await CX["log"](sid, after, before, tail)
         L = await asyncio.to_thread(read_log, sid)
+        if L is None and CX and sid not in live:   # an earlier GPT conversation, opened to read
+            try:
+                return await CX["log"](sid, after, before, tail)
+            except HTTPException:
+                pass
         if L is None:
             return {"sid": sid, "messages": [], "live": sid in live, "main": sid == cur, "elsewhere": None, "more": False}
         ms, tail = L["msgs"], max(1, min(tail, 1000))
@@ -1258,10 +1342,13 @@ def register(app, g, x):
         q = b.get("quote")
         if isinstance(q, dict) and str(q.get("text") or "").strip():
             text = "> " + (str(q.get("who") or "") + ": " if q.get("who") else "") + str(q["text"]).strip().replace("\n", "\n> ") + "\n\n" + text
+        pics = []
         for a in b.get("attachments") or []:
             name = str((a or {}).get("url") or "").split("/")[-1].split("?")[0]
             if re.fullmatch(r"[A-Za-z0-9_.-]+", name) and (g["UPLOAD_DIR"] / name).exists():
                 text += ("\n" if text else "") + ("[image] " if a.get("kind") == "image" else f"[file: {a.get('name') or name}] ") + str(g["UPLOAD_DIR"] / name)
+                if a.get("kind") == "image":
+                    pics.append(str(g["UPLOAD_DIR"] / name))
         if not text.strip():
             raise HTTPException(status_code=400, detail="empty")
         if g.get("DEVICE"):   # which computer this is about: the chip by the input box (nyx_device.py)
@@ -1269,6 +1356,11 @@ def register(app, g, x):
         if len(text) > 60000:
             raise HTTPException(status_code=413, detail="too long")
         sid = str(b.get("sid") or "")
+        if gpt(sid):
+            return await CX["say"](sid or str(session_meta().get("sessionId") or ""), text, pics)
+        tab0 = sid or str(session_meta().get("sessionId") or "")
+        if prefix.get(tab0):   # just back from GPT: what was said there goes in first, with these words
+            text = prefix.pop(tab0) + "\n\n" + SWITCH_END + "\n\n" + text
         name = await win(sid)   # the tab's window; the main one when the page doesn't say
         st = await asyncio.to_thread(claude_busy, name)
         if st.get("state") == "offline":
@@ -1410,6 +1502,9 @@ def register(app, g, x):
     @app.get("/app/cc/question")
     async def cc_question(request: Request, sid: str = ""):
         check_auth(request)
+        if gpt(sid):
+            t = gpt(sid)
+            return {"sid": sid or str(session_meta().get("sessionId") or ""), "q": CX["question"](t), "held": []}
         name = await win(sid)
         tab = sid or str(session_meta(name).get("sessionId") or "")
         return {"sid": tab, "q": await asyncio.to_thread(question_of, name), "held": held_texts(tab)}
@@ -1423,6 +1518,8 @@ def register(app, g, x):
         check_auth(request)
         b = await request.json()
         sid = str(b.get("sid") or "")
+        if gpt(sid):
+            return await CX["answer"](sid or str(session_meta().get("sessionId") or ""), b)
         name = await win(sid)
         tab = sid or str(session_meta(name).get("sessionId") or "")
         key, pick, row, words = str(b.get("key") or ""), b.get("pick"), b.get("row"), str(b.get("text") or "")
@@ -1527,6 +1624,10 @@ def register(app, g, x):
         check_auth(request)
         b = await request.json()
         sid = str(b.get("sid") or "")
+        if gpt(sid):
+            r = await CX["stop"](sid or str(session_meta().get("sessionId") or ""))
+            await broadcast(g["app_subs"], {"type": "typing", "active": r.get("state") == "busy", "sid": sid or str(session_meta().get("sessionId") or "")})
+            return r
         name = await win(sid)
         tab = sid or str(session_meta(name).get("sessionId") or "")
         async with type_lock(name):
@@ -1656,7 +1757,12 @@ def register(app, g, x):
                     if not new:
                         continue
                     sent[w["sid"]] = len(L["msgs"])
-                    await broadcast(g["app_subs"], {"type": "cc", "sid": w["sid"], "main": w["main"], "messages": new})
+                    tab = w["sid"]
+                    if CX:
+                        tab, new = CX["claude_event"](w["sid"], new)
+                        if not new:
+                            continue
+                    await broadcast(g["app_subs"], {"type": "cc", "sid": tab, "main": w["main"], "messages": new})
                     said = [m for m in new if m["kind"] == "reply"]
                     if said and not g["app_subs"]:
                         try:
@@ -1760,4 +1866,47 @@ def register(app, g, x):
             pass
         return {"ok": True}
 
-    return {"enrich": enrich, "state": state}
+    # ---------------- the GPT tabs (nyx_codex.py): what they need from here ----------------
+    def model_of(sid):
+        name = window_of(sid)
+        return (window_state(name)["model"] or {}).get("id") if name else None
+
+    def mode_of(sid):
+        name = window_of(sid)
+        return window_state(name).get("mode") if name else None
+
+    async def ready_sid(sid):
+        name = await asyncio.to_thread(window_of, sid)
+        if not name:
+            raise HTTPException(status_code=503, detail="the window isn't open")
+        return await ready(name=name)
+
+    async def claude_model(name, mid):
+        """After a switch back from GPT: the window takes the model that was picked, once it is at its input box."""
+        for _ in range(60):
+            try:
+                if await ready(name=name):
+                    break
+            except HTTPException:
+                pass
+            await asyncio.sleep(2)
+        await refresh(wait=12)
+        if mid in {m["id"] for m in models()}:
+            await apply_model(mid, name)
+
+    def move_meta(old, new):
+        d = meta_load()
+        if old in d["items"]:
+            d["items"][new] = {**d["items"].pop(old), **d["items"].get(new, {})}
+            meta_save(d)
+
+    import nyx_codex
+    CX.update(nyx_codex.register(app, g, {
+        "data_dir": data_dir, "WORK_DIR": WORK_DIR, "COMPANION_DIR": COMPANION_DIR, "KEYS_FILE": x.get("KEYS_FILE"),
+        "read_log": read_log, "session_file": session_file, "title_of": title_of, "models": models, "outbox_att": outbox_att,
+        "window_of": window_of, "open_side": open_side, "close_side": close_side, "main_sid": lambda: str(session_meta().get("sessionId") or ""),
+        "meta_items": lambda: meta_load()["items"], "move_meta": move_meta, "model_of": model_of, "mode_of": mode_of,
+        "ready": ready_sid, "say": say, "prefix": prefix, "claude_model": claude_model, "refresh": refresh}))
+    if x.get("NOTE_ROUTE") is not None:   # while the main tab runs on GPT, the app's notes for the companion go to its thread
+        x["NOTE_ROUTE"]["fn"] = CX["route_note"]
+    return {"enrich": enrich, "state": state, "codex": CX}

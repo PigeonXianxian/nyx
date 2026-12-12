@@ -19,3 +19,5 @@ relay/effort_now
 relay/effort_pending
 relay/mode_pick
 relay/device_now
+# the GPT tabs (relay/nyx_codex.py): which tab runs which thread, and each thread's message ids
+relay/gpt_ids/
