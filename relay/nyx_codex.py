@@ -58,7 +58,8 @@ MODES = {
     "auto": {"approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite", "networkAccess": True}, "approvalsReviewer": "auto_review"},
 }
 # where Codex's mode does other than Claude Code's of the same name, the page says what this one does
-MODE_DESC = {"acceptEdits": "Edits and runs in its sandbox; asks to go outside."}
+MODE_DESC = {"default": "Asks before edits and commands; reading goes ahead.",
+             "acceptEdits": "Edits and runs in its sandbox; asks to go outside."}
 SANDBOX_NAME = {"workspaceWrite": "workspace-write", "readOnly": "read-only", "dangerFullAccess": "danger-full-access"}
 
 
@@ -277,6 +278,7 @@ def register(app, g, c):
                 last_turn = turn_id
                 if item.get("type") in ("commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall"):
                     T["items"][item.get("id")] = item
+                    T["item_turn"][item.get("id")] = turn_id
                 key = item.get("id") or f"{turn_id}:{len(T['seq'])}"
                 put(T, key, to_msgs(item, ts, place(T, key)))
                 T["done"].add(key)
@@ -665,14 +667,15 @@ def register(app, g, c):
                 return {"ok": True, "queued": True}
             except CodexError as e:
                 if e.code == -32001:   # no answer in time: it may well have gone in
-                    raise HTTPException(status_code=504, detail="Codex didn't say whether it took that; look before sending it again")
+                    raise HTTPException(status_code=504, detail="it may have gone in — look before sending it again")
                 for _ in range(20):   # refused: if it is because the turn has just ended, the words start a turn of their own
                     if not T["turn"]:
                         break
                     await asyncio.sleep(0.1)
                 else:
                     raise HTTPException(status_code=502, detail="Codex said: " + e.message[:200])
-        md = MODES[mode_of(t)]
+        md_id = mode_of(t)
+        md = MODES[md_id]
         p = {"threadId": t, "input": inp, "model": v.get("model") or default_model(), "summary": "auto",
              "approvalPolicy": md["approvalPolicy"], "approvalsReviewer": md["approvalsReviewer"], "sandboxPolicy": md["sandbox"]}
         p["effort"] = v.get("effort") or (gpt_model(p["model"]) or {}).get("default_effort") or "medium"
@@ -687,7 +690,7 @@ def register(app, g, c):
             else:
                 raise HTTPException(status_code=502, detail="Codex said: " + e.message[:200])
         T["turn"], T["since"] = (r.get("turn") or {}).get("id") or T["turn"], time.time()
-        T["ran"] = {"model": p["model"], "effort": p["effort"], "mode": mode_of(t)}
+        T["ran"] = {"model": p["model"], "effort": p["effort"], "mode": md_id}
         await broadcast(g["app_subs"], {"type": "typing", "active": True, "sid": root_of(sid)})
         return {"ok": True, "queued": False}
 
@@ -710,17 +713,24 @@ def register(app, g, c):
 
     async def end_commands(t, T, turn=None):
         """Stopping a turn stops the commands it began, as Esc does in Claude Code (Codex would keep a long one going as a
-        background terminal); closing the tab (turn None) stops all of them."""
+        background terminal); closing the tab (turn None) stops all of them. False if one is left running."""
         try:
             if turn is None:
                 await rpc.request("thread/backgroundTerminals/clean", {"threadId": t}, timeout=20)
-                return
+                return True
             got = await rpc.request("thread/backgroundTerminals/list", {"threadId": t}, timeout=20)
-            for x in got.get("data") or []:
-                if T["item_turn"].get(x.get("itemId")) == turn:
-                    await rpc.request("thread/backgroundTerminals/terminate", {"threadId": t, "processId": x["processId"]}, timeout=20)
         except CodexError as e:
-            print(f"[codex] the commands of {t[:8]} didn't all stop: {e.message[:120]}")
+            print(f"[codex] the commands of {t[:8]} didn't stop: {e.message[:120]}")
+            return False
+        ok = True
+        for x in got.get("data") or []:
+            if T["item_turn"].get(x.get("itemId")) == turn:
+                try:
+                    await rpc.request("thread/backgroundTerminals/terminate", {"threadId": t, "processId": x["processId"]}, timeout=20)
+                except CodexError as e:
+                    ok = False
+                    print(f"[codex] a command of {t[:8]} didn't stop: {e.message[:120]}")
+        return ok
 
     async def compact(sid):
         t = on_gpt(sid)
@@ -851,18 +861,17 @@ def register(app, g, c):
                 f"until now it was with {was}. Below is what was said since you last had it, word for word (tool calls and "
                 f"thinking left out), so you can carry on where it left off; the full records are listed at the end if you need "
                 f"more. Don't answer this note; answer {human}'s next message.")
+        where = list(dict.fromkeys(where))   # a session gone back to more than once is one record
         return head + "\n\n" + "\n".join(lines) + ("\n\nFull records:\n" + "\n".join(where) if where else "")
 
     sw_lock = asyncio.Lock()
-    SWITCHING = set()   # the tabs changing engine just now
+    TAB_LOCKS = {}
 
-    async def settle(sid):
-        """A message for a tab that is changing engine just now waits for the change to be over; then: the tab's id as it
-        is after it (a tab born on GPT takes its Claude session's)."""
-        if sid and (sid in SWITCHING or root_of(sid) in SWITCHING):
-            async with sw_lock:
-                pass
-        return root_of(sid) if sid else sid
+    def tab_lock(sid):
+        """One tab, one thing at a time: what you send to it and a change of its engine wait for each other (a message
+        never lands in the side that is being left). Keyed by the tab's id as it is when taken."""
+        r = root_of(sid or main_sid()) or ""
+        return TAB_LOCKS.setdefault(r, asyncio.Lock())
 
     def unpend(sid):
         if S["pend"].pop(root_of(sid), None):
@@ -872,12 +881,8 @@ def register(app, g, c):
         """The tab on sid goes on with a model of the other engine. Raises HTTPException where it can't."""
         async with sw_lock:
             r = root_of(sid)
-            SWITCHING.add(r)
-            try:
+            async with tab_lock(r):
                 return await switch_now(r, target, effort)
-            finally:
-                SWITCHING.discard(r)
-                SWITCHING.discard(root_of(r))
 
     async def switch_now(r, target, effort):
         ss = segs(r)
@@ -949,7 +954,6 @@ def register(app, g, c):
                 c["move_meta"](r, a)
                 if was and not (c["meta_items"]().get(a) or {}).get("title"):
                     c["set_title"](a, was)
-                SWITCHING.add(a)
                 await broadcast(g["app_subs"], {"type": "cc_moved", "from": r, "to": a})
                 r = a
             for t2, v in S["gpt"].items():
@@ -1035,7 +1039,10 @@ def register(app, g, c):
         """A turn under way keeps the model, effort and permissions it started with (Codex takes them per turn): what is
         picked meanwhile is for the next one. True when that is so."""
         T = TH.get(t) or {}
-        return bool(T.get("turn") and (T.get("ran") or {}).get(k) not in (None, now))
+        if not T.get("turn"):
+            return False
+        was = (T.get("ran") or {}).get(k)
+        return was is None or was != now   # a turn begun before a restart: what it has isn't known, so it can't be this
 
     # ---------------- tabs ----------------
     def main_sid():
@@ -1115,8 +1122,8 @@ def register(app, g, c):
             return None
         if r == main_sid():
             raise HTTPException(status_code=400, detail="the main window stays open; pick a Claude model to go back")
-        S["gpt"].setdefault(t, {})["open"] = False
-        save()
+        if S["pend"].pop(r, None):   # a switch picked mid-turn doesn't fire as the turn is stopped
+            save()
         T = TH.get(t)
         if T:   # what it is doing stops with it, as when a window is closed
             for Q in list(T["qq"]):
@@ -1125,13 +1132,18 @@ def register(app, g, c):
             if T["turn"]:
                 try:
                     await rpc.request("turn/interrupt", {"threadId": t, "turnId": T["turn"]}, timeout=20)
-                    for _ in range(50):
-                        if not T["turn"]:
-                            break
-                        await asyncio.sleep(0.1)
                 except CodexError:
                     pass
-            await end_commands(t, T)   # before it is let go: a thread no one holds is unloaded, and what it ran is out of reach
+                for _ in range(50):
+                    if not T["turn"]:
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    raise HTTPException(status_code=502, detail="it didn't stop; the tab stays open — try again")
+            if not await end_commands(t, T):   # before it is let go: a thread no one holds is unloaded, and what it ran is out of reach
+                raise HTTPException(status_code=502, detail="a command it ran didn't stop; the tab stays open — try again")
+        S["gpt"].setdefault(t, {})["open"] = False
+        save()
         try:
             await rpc.request("thread/unsubscribe", {"threadId": t}, timeout=10)
         except CodexError:
@@ -1371,11 +1383,15 @@ def register(app, g, c):
         m = main_sid()
         return on_gpt(m) if m else None
 
+    def will_route(payload):
+        """Whether a note for the companion goes to the GPT thread: the main tab is on GPT, and it is the private chat's
+        (notes about the Claude window itself, and the group chat, answered with the window's reply tool, stay there)."""
+        return bool(main_thread()) and not payload.get("window_only") and str(payload.get("chat_id") or "me") == "me"
+
     async def route_note(payload):
         """A note for the companion while the main tab runs on GPT: written into its thread, as the channel would."""
-        t = main_thread()
-        if not t or payload.get("window_only") or str(payload.get("chat_id") or "me") != "me":
-            return False   # notes about the Claude window itself, and the group chat (answered with the window's reply tool), stay there
+        if not will_route(payload):
+            return False
         who = str(payload.get("user") or "human")
         text = str(payload.get("content") or "").strip()
         for a in payload.get("attachments") or []:
@@ -1386,6 +1402,12 @@ def register(app, g, c):
         body = f'<channel source="companion" user="{who}" ts="{payload.get("ts") or now_iso()}">\n{text}\n</channel>'
         try:
             await say(main_sid(), body, [])
+        except HTTPException as e:
+            if e.status_code == 504:   # no answer in time: it may well have gone in, and twice would be worse
+                print("[codex] a note for the main tab may not have gone in (no answer in time)")
+                return True
+            print(f"[codex] a note for the main tab didn't go in, so it goes to the window: {e.detail}")
+            return False
         except Exception as e:
             print(f"[codex] a note for the main tab didn't go in, so it goes to the window: {e}")
             return False
@@ -1406,5 +1428,5 @@ def register(app, g, c):
             "compact": compact, "question": q_view, "answer": answer, "set_model": set_model, "set_effort": set_effort,
             "set_mode": set_mode, "open_new": open_new, "open_thread": open_thread, "close": close, "busy": busy,
             "state": state, "meter": meter, "window_info": window_info, "sessions": sessions, "rename": rename,
-            "route_note": route_note, "main_thread": main_thread, "settle": settle, "unpend": unpend, "models": models_refresh, "all_models": all_models,
+            "route_note": route_note, "main_thread": main_thread, "tab_lock": tab_lock, "unpend": unpend, "will_route": will_route, "models": models_refresh, "all_models": all_models,
             "segs": segs, "rpc": rpc, "SWITCH_MARK": SWITCH_MARK, "title": title}

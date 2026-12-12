@@ -237,7 +237,7 @@
     function argRows(c, a) {
       var m = M || {}, opts = [];
       if (c.name === "effort") opts = (m.efforts || LEVELS).map(function (x) { return { v: x, html: moon(x) + '<span class="nm">' + x + '</span><span class="ds">' + esc(LV_DESC[x]) + "</span>", cur: x === m.effort }; });
-      else if (c.name === "mode") opts = MODES.map(function (x) { return { v: x === "default" ? "ask" : x === "acceptEdits" ? "edits" : x, html: mark(x) + '<span class="nm">' + MODE[x].name + '</span><span class="ds">' + esc(MODE[x].desc) + "</span>", cur: x === m.mode }; });
+      else if (c.name === "mode") opts = MODES.map(function (x) { var own = ((m.modes || []).filter(function (y) { return y.id === x; })[0] || {}).desc; return { v: x === "default" ? "ask" : x === "acceptEdits" ? "edits" : x, html: mark(x) + '<span class="nm">' + MODE[x].name + '</span><span class="ds">' + esc(own || MODE[x].desc) + "</span>", cur: x === m.mode }; });
       else if (c.name === "model") opts = (m.models || []).filter(function (x) { return !x.more || a; }).map(function (x) { return { v: x.id, html: '<span class="nm">' + esc(x.id) + '</span><span class="hn">' + esc(x.name) + '</span><span class="ds">' + esc(x.desc) + "</span>", cur: x.id === (m.model || {}).id }; });
       else if (c.hint && /^\[[^\]]*\|/.test(c.hint)) opts = c.hint.replace(/^\[|\].*$/g, "").split("|").filter(function (x) { return x && !/[<\s]/.test(x); }).map(function (x) { return { v: x, html: '<span class="nm">' + esc(x) + "</span>" }; });
       opts = opts.filter(function (x) { return !a || x.v.indexOf(a) === 0; });
@@ -285,8 +285,11 @@
       return post("/app/cc/effort", tab({ level: lv, note: !!note })).then(function (r) { if (M) M.effort = r.pending ? M.effort : lv; paint(); after(r, "Effort → " + lv); }, function (e) { o.toast("Effort didn’t change: " + why(e)); });
     }
     function setMode(md, note) {
-      close(); if (M) { M.mode = md; paint(); }
-      return post("/app/cc/mode", tab({ mode: md, note: !!note })).then(function (r) { after(r && r.pending ? r : null, "Mode → " + MODE[md].name); }, function (e) { o.toast("Mode didn’t change: " + why(e)); o.reload(); });
+      close(); var was = M && M.mode; if (M) { M.mode = md; paint(); }
+      return post("/app/cc/mode", tab({ mode: md, note: !!note })).then(function (r) {
+        if (r && r.pending && M) { M.mode = was; M.pending = Object.assign({}, M.pending || {}, { mode: md }); paint(); }   // the turn under way keeps its own
+        after(r && r.pending ? r : null, "Mode → " + MODE[md].name);
+      }, function (e) { o.toast("Mode didn’t change: " + why(e)); o.reload(); });
     }
     function runTerminal(t) {
       var g = o.ghost(t, "typing it into the window…");

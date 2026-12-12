@@ -839,7 +839,7 @@
     function mark(state, label, onTap) { pending.classList.remove("pending", "failed"); pending.classList.add(state); if (label) pending.querySelector(".t").textContent = label; pending.onclick = onTap || null; }
     // tapping a message that didn't go sends that same message again — its words, pictures, quote, to its own tab — and leaves
     // whatever you have started writing since where it is
-    function fail(e) { mark("failed", e && e.auth ? "key rejected" : "not sent" + (CCMODE && e && e.message && !/HTTP/.test(e.message) ? ": " + e.message : "") + " — tap to retry", e && e.auth ? null : retry); if (e && e.auth) logout(); }
+    function fail(e) { mark("failed", e && e.auth ? "key rejected" : e && e.detail && /504/.test(e.message) ? e.detail : "not sent" + (CCMODE && e && e.message && !/HTTP/.test(e.message) ? ": " + e.message : "") + " — tap to retry", e && e.auth ? null : retry); if (e && e.auth) logout(); }   // 504: no word on whether it went in — the relay says which way it leans
     function missing() { return items.some(function (x) { return x.file && !x.done; }); }
     function retry() {
       mark("pending"); pending.querySelector(".t").innerHTML = hm(new Date().toISOString()) + MARK_WAIT;

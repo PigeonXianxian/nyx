@@ -510,8 +510,10 @@ def register(app, g, x):
             if sid:
                 side_picks.setdefault(sid, {})[kind] = (value, time.time())
 
-    async def apply_model(mid, name=TMUX):
+    async def apply_model(mid, name=TMUX, guard=None):
         async with type_lock(name):
+            if guard and not await guard():   # checked again with the window to itself: nothing typed into a question
+                return False
             snap = await asyncio.to_thread(snapshot)
             ok = await type_and_wait("/model " + mid, "Set model to", name=name)
             asyncio.get_running_loop().create_task(keep_defaults(snap))
@@ -519,8 +521,10 @@ def register(app, g, x):
             keep_pick(name, "model", mid, model_file)
         return ok
 
-    async def apply_effort(level, name=TMUX):
+    async def apply_effort(level, name=TMUX, guard=None):
         async with type_lock(name):
+            if guard and not await guard():   # checked again with the window to itself: nothing typed into a question
+                return False
             snap = await asyncio.to_thread(snapshot)
             ok = await type_and_wait("/effort " + level, "Set effort level to", name=name)
             asyncio.get_running_loop().create_task(keep_defaults(snap))
@@ -1385,14 +1389,26 @@ def register(app, g, x):
         if len(text) > 60000:
             raise HTTPException(status_code=413, detail="too long")
         sid = str(b.get("sid") or "")
-        if CX:   # its tab is changing engine just now: this goes once it has, to where the tab is then
-            sid = await CX["settle"](sid)
+        if CX:   # one tab, one thing at a time: a change of its engine and what you send to it never cross
+            async with CX["tab_lock"](sid):
+                return await say_to(CX["root_of"](sid) if sid else sid, text, pics)
+        return await say_to(sid, text, pics)
+
+    async def say_to(sid, text, pics):
         if gpt(sid):
             return await CX["say"](sid or str(session_meta().get("sessionId") or ""), text, pics)
         tab0 = sid or str(session_meta().get("sessionId") or "")
-        pre = prefix.get(tab0)
-        if pre:   # just back from GPT: what was said there goes in first, with these words (and is let go once they're in)
+        pre = prefix.pop(tab0, None)   # just back from GPT: what was said there goes in first, with these words
+        if pre:
             text = pre + "\n\n" + SWITCH_END + "\n\n" + text
+        try:
+            return await say_claude(sid, text)
+        except BaseException:
+            if pre and tab0 not in prefix:   # it didn't go in: the hand-over waits for the next words
+                prefix[tab0] = pre
+            raise
+
+    async def say_claude(sid, text):
         name = await win(sid)   # the tab's window; the main one when the page doesn't say
         st = await asyncio.to_thread(claude_busy, name)
         if st.get("state") == "offline":
@@ -1403,13 +1419,9 @@ def register(app, g, x):
         tab = sid or str(session_meta(name).get("sessionId") or "")
         if not input_box_showing(pane) or held.get(tab):   # a question is up (or others wait before it): it goes in once that is answered (held_watch)
             hold(tab, text)
-            if pre:
-                prefix.pop(tab0, None)
             await tell_question(name, tab)
             return {"ok": True, "held": True}
         went = await submit(name, text)
-        if pre and went in ("sent", "dialog"):
-            prefix.pop(tab0, None)
         if went == "dialog":   # a question came up just as it went in: make sure of it once that is answered
             hold(tab, text, check=True)
             await tell_question(name, tab)
@@ -1938,10 +1950,10 @@ def register(app, g, x):
         else:
             return
         await refresh(wait=12)
-        if mid in {m["id"] for m in models()} and await idle():
-            await apply_model(mid, name)
-        if effort in LEVELS and effort != (await asyncio.to_thread(window_state, name)).get("effort") and await idle():
-            await apply_effort(effort, name)
+        if mid in {m["id"] for m in models()}:
+            await apply_model(mid, name, guard=idle)
+        if effort in LEVELS and effort != (await asyncio.to_thread(window_state, name)).get("effort"):
+            await apply_effort(effort, name, guard=idle)
 
     def set_title(sid, t):
         d = meta_load()
@@ -1962,5 +1974,5 @@ def register(app, g, x):
         "meta_items": lambda: meta_load()["items"], "move_meta": move_meta, "set_title": set_title, "model_of": model_of, "mode_of": mode_of, "effort_of": effort_of,
         "ready": ready_sid, "say": say, "prefix": prefix, "claude_model": claude_model, "refresh": refresh}))
     if x.get("NOTE_ROUTE") is not None:   # while the main tab runs on GPT, the app's notes for the companion go to its thread
-        x["NOTE_ROUTE"]["fn"] = CX["route_note"]
+        x["NOTE_ROUTE"]["fn"], x["NOTE_ROUTE"]["will"] = CX["route_note"], CX["will_route"]
     return {"enrich": enrich, "state": state, "codex": CX}

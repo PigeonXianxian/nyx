@@ -211,36 +211,56 @@ def input_box_showing(pane):
 def register(app, g):
     # Before anything takes its copy of broadcast: a note for the companion (what goes to /channel/in) is handed to the GPT
     # side first, which takes it while the main tab runs on GPT (nyx_codex.py); otherwise it goes to the Claude window.
-    NOTE_ROUTE = {"fn": None}
+    NOTE_ROUTE = {"fn": None, "will": None}
     _broadcast, _inbound = g["broadcast"], g["inbound_history"]
-    routed_file = Path(g["DB_PATH"]).parent / "gpt_routed.json"   # the messages the GPT tab took: never caught up on by the window
-    try:
-        ROUTED = [int(i) for i in json.loads(routed_file.read_text())]
-    except Exception:
-        ROUTED = []
+
+    def mark(mid, to):
+        """Where a message went, on the message itself ({"routed": "gpt"} in its meta): the window's catch-up leaves out
+        what the GPT tab had. Marked before it goes, so a reconnect meanwhile can't hand it to the window as well."""
+        try:
+            conn = sqlite3.connect(g["DB_PATH"], timeout=10)
+            try:
+                if to:
+                    conn.execute("UPDATE messages SET meta = json_set(coalesce(nullif(meta, ''), '{}'), '$.routed', ?) WHERE id = ?", (to, mid))
+                else:
+                    conn.execute("UPDATE messages SET meta = json_remove(meta, '$.routed') WHERE id = ? AND coalesce(meta, '') != ''", (mid,))
+                conn.commit()
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            print(f"[nyx] couldn't mark message {mid}: {e}")
 
     async def routed(subs, payload):
         if subs is g["plugin_subs"] and NOTE_ROUTE["fn"]:
+            mid = payload.get("id") if isinstance(payload.get("id"), int) else None
             try:
-                if await NOTE_ROUTE["fn"](payload):
-                    if isinstance(payload.get("id"), int):
-                        ROUTED.append(payload["id"])
-                        del ROUTED[:-2000]
-                        try:
-                            tmp = routed_file.with_suffix(".tmp")
-                            tmp.write_text(json.dumps(ROUTED))
-                            os.replace(tmp, routed_file)
-                        except OSError:
-                            pass
-                    return
-            except Exception as e:
-                print(f"[nyx] a note for the GPT tab didn't go: {e}")
+                will = NOTE_ROUTE["will"](payload) if NOTE_ROUTE["will"] else True
+            except Exception:
+                will = False
+            if will:
+                if mid is not None:
+                    await asyncio.to_thread(mark, mid, "gpt")
+                try:
+                    if await NOTE_ROUTE["fn"](payload):
+                        return
+                except Exception as e:
+                    print(f"[nyx] a note for the GPT tab didn't go: {e}")
+                if mid is not None:   # it goes to the window after all
+                    await asyncio.to_thread(mark, mid, None)
         await _broadcast(subs, payload)
     g["broadcast"] = routed
 
-    def inbound(since, limit):   # what the window catches up on when its channel reconnects: not what GPT has had
-        gone = set(ROUTED)
-        return [m for m in _inbound(since, limit) if m.get("id") not in gone]
+    def inbound(since, limit):
+        """What the window catches up on when its channel reconnects: not what the GPT tab had (read on past those, so a
+        long run of them can't hold the rest back)."""
+        out, cur = [], since
+        while len(out) < limit:
+            rows = _inbound(cur, limit)
+            out += [m for m in rows if (m.get("meta") or {}).get("routed") != "gpt"]
+            if len(rows) < limit:
+                break
+            cur = rows[-1]["id"]
+        return out[:limit]
     g["inbound_history"] = inbound
     import nyx_town   # the memory town: /app/memtown*
     nyx_town.register(app, g)
