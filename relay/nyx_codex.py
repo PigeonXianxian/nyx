@@ -687,8 +687,8 @@ def register(app, g, c):
 
     def divider(prev, s):
         return {"id": s["off"] + s["lo"], "ts": _iso(s.get("at")) or now_iso(), "from": "ai", "kind": "note",
-                "text": name_of(s.get("model") or ""), "meta": {"switch": True, "engine": s["e"], "model": s.get("model"),
-                                                            "was": name_of(prev.get("model") or "") if prev else ""}}
+                "text": s.get("name") or name_of(s.get("model") or ""), "meta": {"switch": True, "engine": s["e"], "model": s.get("model"),
+                                                                                "was": (prev.get("name") or name_of(prev.get("model") or "")) if prev else ""}}
 
     def composed(root):
         out, prev = [], None
@@ -806,8 +806,9 @@ def register(app, g, c):
             going_gpt = is_gpt(target)
             if not ss:   # a plain Claude tab until now: it becomes a chain of one
                 if going_gpt:
+                    m0 = await asyncio.to_thread(c["model_of"], r)
                     ss = S["chains"].setdefault(r, {"segs": [{"e": "claude", "sid": r, "lo": -1, "hi": None, "off": 0,
-                                                             "model": c["model_of"](r), "at": time.time()}]})["segs"]
+                                                             "model": m0, "name": name_of(m0 or ""), "at": time.time()}]})["segs"]
                 else:
                     raise HTTPException(status_code=400, detail="already on Claude")
             s = ss[-1]
@@ -829,9 +830,12 @@ def register(app, g, c):
                 else:
                     t = await start_thread(target, effort or v.get("effort"), "auto")
                     lo = -1
+                if not effort:   # the effort the tab had on Claude, where this model has that level; else the thread's own
+                    e0 = await asyncio.to_thread(c["effort_of"], r)
+                    effort = e0 if e0 in ((gpt_model(target) or {}).get("efforts") or []) else v.get("effort")
                 await rpc.request("thread/inject_items", {"threadId": t, "items": [
                     {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}]}, timeout=60)
-                ss.append({"e": "codex", "sid": t, "lo": lo, "hi": None, "off": top + 1 - lo + 1, "model": target, "at": time.time()})
+                ss.append({"e": "codex", "sid": t, "lo": lo, "hi": None, "off": top + 1 - lo + 1, "model": target, "name": name_of(target), "at": time.time()})
                 S["gpt"][t] = {**v, "tab": r, "model": target, "open": True, "opened": v.get("opened") or time.time(),
                                "effort": effort or v.get("effort"), "mode": v.get("mode") or c["mode_of"](r) or "auto"}
                 save()
@@ -853,13 +857,16 @@ def register(app, g, c):
                 else:   # born on GPT: a Claude window opens for it, and the tab takes its id
                     name, a = await c["open_side"]("")
                     lo = -1
-                ss.append({"e": "claude", "sid": a, "lo": lo, "hi": None, "off": top + 1 - lo + 1, "model": target, "at": time.time()})
+                ss.append({"e": "claude", "sid": a, "lo": lo, "hi": None, "off": top + 1 - lo + 1, "model": target, "name": name_of(target), "at": time.time()})
                 if r != a:   # the tab's id becomes the Claude session's (every Claude route keys on it)
+                    was = title(r)   # and keeps its name (else Claude Code names it after the hand-over it is given first)
                     S["chains"][a] = S["chains"].pop(r)
                     for v in S["gpt"].values():
                         if v.get("tab") == r:
                             v["tab"] = a
                     c["move_meta"](r, a)
+                    if was and not (c["meta_items"]().get(a) or {}).get("title"):
+                        c["set_title"](a, was)
                     await broadcast(g["app_subs"], {"type": "cc_moved", "from": r, "to": a})
                     r = a
                 for t2, v in S["gpt"].items():
@@ -867,7 +874,8 @@ def register(app, g, c):
                         v["open"] = False
                 save()
                 c["prefix"][r] = text
-                asyncio.get_running_loop().create_task(c["claude_model"](name, target))
+                e1 = next((S["gpt"][x["sid"]].get("effort") for x in reversed(ss) if x["e"] == "codex" and x["sid"] in S["gpt"]), None)
+                asyncio.get_running_loop().create_task(c["claude_model"](name, target, e1))
             await broadcast(g["app_subs"], {"type": "cc_switch", "sid": r, "engine": "codex" if going_gpt else "claude", "model": target})
             return {"ok": True, "sid": r, "engine": "codex" if going_gpt else "claude", "model": target}
 
@@ -1174,7 +1182,7 @@ def register(app, g, c):
                 "model": {"id": mid, "model": mid, "name": m.get("name") or mid}, "effort": v.get("effort") or m.get("default_effort"),
                 "efforts": m.get("efforts") or list(GPT_LEVELS), "mode": mode_of(t), "fast": None,
                 "pending": {"model": S["pend"][r]} if S["pend"].get(r) else {}, "models": all_models(),
-                "limits": q, "limits_at": max((x.get("seen") or 0 for x in q), default=None) or None, "plan": "GPT · miku",
+                "limits": q, "limits_at": max((x.get("seen") or 0 for x in q), default=None) or None, "plan": "miku",
                 "modes": [{"id": k, "name": k} for k in MODES], "probe_error": None if rpc.connected else "Codex isn't answering",
                 "context": {"used_pct": round(100 * ctx["used"] / ctx["size"], 1), "size": ctx["size"], "used": ctx["used"]} if ctx.get("size") and ctx.get("used") else None}
 
@@ -1227,7 +1235,7 @@ def register(app, g, c):
             r = root_of(tid)
             if r != tid:   # part of a tab whose Claude session stands for it
                 continue
-            res.append({"sid": tid, "started": _iso(t.get("createdAt")), "messages": 1, "first_text": str(t.get("preview") or "")[:80],
+            res.append({"sid": tid, "started": _iso(t.get("createdAt")), "messages": 0, "first_text": str(t.get("preview") or "")[:80],
                         "last_text": "", "usage_tokens": 0, "cc_title": str(t.get("name") or "")[:80], "model": t.get("model") or "",
                         "last": _iso(t.get("updatedAt") or t.get("recencyAt")), "current": False, "open": tid in open_, "elsewhere": None,
                         "readonly": False, "folder": "", "engine": "codex"})

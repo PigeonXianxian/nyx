@@ -10,14 +10,20 @@
   "use strict";
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   var LEVELS = ["low", "medium", "high", "xhigh", "max"];
-  var LV = { low: ["quick", "浅"], medium: ["steady", "中"], high: ["deep", "深"], xhigh: ["deeper", "更深"], max: ["deepest", "最深"] };
+  var LV = { low: ["quick", "浅"], medium: ["steady", "中"], high: ["deep", "深"], xhigh: ["deeper", "更深"], max: ["deepest", "最深"],
+    ultra: ["ultra", "分工"], persistent: ["persistent", "长跑"] };
   var LV_DESC = { low: "Answers fast, thinks little.", medium: "A little thought first.", high: "Thinks it through.",
-    xhigh: "Takes its time on hard things.", max: "Thinks longest; uses the most of your limits." };
+    xhigh: "Takes its time on hard things.", max: "Thinks longest; uses the most of your limits.",
+    ultra: "Thinks longest, and hands parts of the work to helpers.", persistent: "Keeps at a long task until it is done." };
   // the moon's lit part, waxing from the right: a sliver, half, gibbous, full; max is full with a ring round it
   var LIT = { low: '<path d="M8 2A6 6 0 0 1 8 14A3.5 6 0 0 0 8 2Z"/>', medium: '<path d="M8 2A6 6 0 0 1 8 14Z"/>',
-    high: '<path d="M8 2A6 6 0 0 1 8 14A3.4 6 0 0 1 8 2Z"/>', xhigh: '<circle cx="8" cy="8" r="6"/>', max: '<circle cx="8" cy="8" r="6"/>' };
+    high: '<path d="M8 2A6 6 0 0 1 8 14A3.4 6 0 0 1 8 2Z"/>', xhigh: '<circle cx="8" cy="8" r="6"/>', max: '<circle cx="8" cy="8" r="6"/>',
+    ultra: '<circle cx="8" cy="8" r="6"/>', persistent: '<circle cx="8" cy="8" r="6"/>' };
+  // past max (GPT): ultra has two small moons on its ring, the helpers; persistent's ring is drawn whole, a course kept
+  var RING = { max: '<circle class="h" cx="8" cy="8" r="7.5"/>', ultra: '<circle class="h" cx="8" cy="8" r="7.5"/><circle class="s" cx="13.3" cy="2.7" r="1.25"/><circle class="s" cx="2.7" cy="13.3" r="1.25"/>',
+    persistent: '<circle class="h w" cx="8" cy="8" r="7.5"/><circle class="s" cx="15.5" cy="8" r="1.25"/>' };
   function moon(lv) {
-    return '<svg class="moon" viewBox="0 0 16 16" aria-hidden="true">' + (lv === "max" ? '<circle class="h" cx="8" cy="8" r="7.5"/>' : "") +
+    return '<svg class="moon" viewBox="0 0 16 16" aria-hidden="true">' + (RING[lv] || "") +
       '<g class="l">' + (LIT[lv] || "") + '</g><circle class="o" cx="8" cy="8" r="6"/></svg>';
   }
   var MODES = ["default", "acceptEdits", "plan", "auto"];
@@ -142,14 +148,20 @@
             '<span class="nm">' + esc(d.name || x.name || x.id) + "<small>" + esc(d.zh || "") + '</small></span><span class="ds">' + esc(d.desc || "") + "</span></button>";
         }).join("") + '<p class="sf">shift+tab in Claude Code · 切换立即生效</p>';
       } else if (k === "model") {
-        var ms = m.models || [], cur = m.model || {}, main = ms.filter(function (x) { return !x.more; }), more = ms.filter(function (x) { return x.more; });
+        var ms = m.models || [], cur = m.model || {}, more = ms.filter(function (x) { return x.more; });
+        var eng = function (x) { return x.engine === "codex" ? "codex" : "claude"; };
+        var both = ms.some(function (x) { return eng(x) === "codex"; }) && ms.some(function (x) { return eng(x) === "claude"; });
+        var group = function (e, name) {
+          var g = ms.filter(function (x) { return eng(x) === e && !x.more; });
+          return g.length ? (both ? '<div class="sec' + ((m.engine === "codex") === (e === "codex") ? " here" : "") + '">' + name + "</div>" : "") + g.map(row).join("") : "";
+        };
         var row = function (x) {
           rows.push({ act: function () { setModel(x.id); } });
           var on = x.id === cur.id || (!ms.some(function (y) { return y.id === cur.id; }) && x.model === cur.model && x.id !== "default");
           return '<button type="button" class="r mo' + (on ? " cur" : "") + '" data-i="' + (rows.length - 1) + '"><span class="nm">' + esc(x.id === "default" ? "Default" : x.name) +
             '</span><span class="hn">' + esc(x.id === "default" ? ((x.desc || "").split(" · ")[0] || "") : x.id) + '</span><span class="ds">' + esc(x.id === "default" ? "recommended · " + ((x.desc || "").split(" · ")[1] || "") : x.desc || "") + "</span></button>";
         };
-        h = head("Model", "模型") + (ms.length ? main.map(row).join("") : '<p class="sf">The window hasn’t said which models there are yet.</p>') +
+        h = head("Model", "模型") + (ms.length ? group("claude", "Claude") + group("codex", "GPT") : '<p class="sf">The window hasn’t said which models there are yet.</p>') +
           (more.length ? '<button type="button" class="r more" data-more="1"><span class="nm">' + (moreOpen ? "fewer" : "older models") + '</span><span class="hn">' + more.length + "</span></button>" + (moreOpen ? more.map(row).join("") : "") : "") +
           '<p class="sf">' + (m.pending && m.pending.model ? "→ " + esc(m.pending.model) + " once it has finished this turn" : "This window only; your default stays") + "</p>";
       } else if (k === "effort") {
@@ -384,7 +396,7 @@
         '<button type="button" class="st" data-a="pick"><i class="dot"></i><span class="tt">' + esc(sname(w)) + '</span><span class="mt">' + meta + "</span>" +
         (w.last_text && w.last_text !== w.title ? '<span class="lx">' + esc(w.last_text) + "</span>" : "") + "</button>" +
         '<button type="button" class="more" data-a="row" aria-label="More for this session" aria-expanded="' + open_ + '"><i></i><i></i><i></i></button>' +
-        (open_ ? '<div class="sa">' + (CC() && !w.open && !w.readonly ? '<button type="button" data-a="tab">open in a tab</button><button type="button" data-a="carry">carry on in the main window</button>' : "") +
+        (open_ ? '<div class="sa">' + (CC() && !w.open && !w.readonly ? '<button type="button" data-a="tab">open in a tab</button>' + (w.engine === "codex" ? "" : '<button type="button" data-a="carry">carry on in the main window</button>') : "") +
           (CC() && w.open && !w.current ? '<button type="button" data-a="close">close its tab</button>' : "") + '<button type="button" data-a="rename">rename</button>' +
           '<span class="fl"><em>group</em>' + [{ id: "", name: "none" }].concat(groups).map(function (g) { return '<button type="button" data-a="file" data-g="' + esc(g.id) + '"' + ((w.group || "") === g.id ? ' class="on"' : "") + ">" + esc(g.name) + "</button>"; }).join("") +
           '<button type="button" data-a="file" data-g="+" class="add">+ new</button></span>' + (w.open ? "" : '<button type="button" data-a="arch">' + (w.archived ? "unarchive" : "archive") + "</button>") + "</div>" : "") + "</div>";

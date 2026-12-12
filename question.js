@@ -44,7 +44,7 @@
         var i = f.querySelector("input"); own[f.dataset.n] = i.value;
         if (i === act) focus = { n: f.dataset.n, a: i.selectionStart, b: i.selectionEnd };
       });
-      var h = '<div class="qh"><i></i><small>at the terminal</small><span>终端在问</span></div>';
+      var h = '<div class="qh"><i></i><small>' + esc(q.head || "at the terminal") + "</small><span>" + esc(q.zh || (q.head ? "GPT 在问" : "终端在问")) + "</span></div>";   // a GPT tab's: "GPT asks"
       var lines = q.text || [], rows = q.rows || [], opts = q.options || [];
       var long = lines.length > 7 && (opts.length > 0 || rows.length > 0);   // a long file over the choices folds; a box worked with keys alone shows every line
       // a box the reader does not know: the window's screen as it stands, and every key

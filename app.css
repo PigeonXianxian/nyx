@@ -267,6 +267,13 @@ button{ font:inherit; color:inherit; background:none; border:0; padding:0; curso
 .meter .ring b{ position:absolute; left:0; right:0; top:0; height:76px; display:grid; place-items:center; font:italic 600 18px/1 var(--serif); color:var(--ink); }
 .meter .ring span{ display:block; margin-top:6px; letter-spacing:.08em; }
 .meter .ring small{ display:block; font-size:11px; opacity:.8; margin-top:2px; }
+/* a GPT tab: what this chat, today and the week used, by the miku relay's records; the breakdown in each one's tooltip */
+.meter .use{ display:grid; grid-template-columns:repeat(3, 1fr); margin:12px 0 4px; border-top:1px solid var(--hair); }
+.meter .use[hidden]{ display:none; }
+.meter .use > div{ padding:10px 0 0; font-size:12px; color:var(--soft); letter-spacing:.08em; }
+.meter .use > div + div{ padding-left:14px; border-left:1px solid var(--hair); }
+.meter .use b{ display:block; margin-top:6px; font:italic 600 18px/1 var(--serif); color:var(--ink); letter-spacing:0; }
+.meter .use small{ display:block; margin-top:4px; font-size:11px; opacity:.8; letter-spacing:.04em; min-height:1.2em; }
 .meter .ctx{ display:flex; align-items:center; gap:12px; margin:16px 0 4px; font-size:12px; color:var(--soft); letter-spacing:.08em; }
 .meter .ctx i{ flex:1; height:2px; background:var(--hair); border-radius:2px; overflow:hidden; }
 .meter .ctx i b{ display:block; height:100%; width:0; background:var(--ink); transition:width .6s; }
@@ -276,6 +283,7 @@ button{ font:inherit; color:inherit; background:none; border:0; padding:0; curso
 .meter .models button{ font:400 14px/1 var(--serif); color:var(--ink); background:transparent; border:0; padding:9px 14px; border-radius:99px; cursor:pointer;
   box-shadow:inset 0 0 0 1px var(--hair); }
 .meter .models button.on{ background:var(--ink); color:var(--paper); box-shadow:none; }
+.meter .models .gb{ flex-basis:100%; height:0; }   /* Claude's models on one line, GPT's on the next */
 .meter .models p{ margin:10px 0 0; font-size:12px; font-style:italic; letter-spacing:0; min-height:1.2em; }
 
 /* ---------- NyxTree home ---------- */
@@ -380,6 +388,7 @@ button{ font:inherit; color:inherit; background:none; border:0; padding:0; curso
 /* the window part of the gauge: the context line and what you can do with the window */
 .meter .win{ margin-top:16px; padding-top:14px; border-top:1px solid var(--hair); }
 .meter .win[hidden]{ display:none; }
+.meter .win.gpt .ln, .meter .win.gpt .ln + .hint, .meter .win.gpt #mNew{ display:none; }   /* a GPT tab: no context line, nothing carried, no main window to renew */
 .meter .win .ln{ display:flex; align-items:center; gap:12px; font-size:12px; color:var(--soft); letter-spacing:.08em; }
 .meter .win input[type=range]{ flex:1; accent-color:var(--accent); }
 .meter .win .ln em{ font-style:italic; color:var(--ink); min-width:3.2em; text-align:right; letter-spacing:0; }

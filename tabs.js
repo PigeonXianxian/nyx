@@ -4,7 +4,7 @@
    for a yes at the terminal shows a question mark; one that has said something you haven't read has a blue dot; × closes a
    side window (its session stays in Sessions); + opens another, while there is room on the machine.
    NyxTabs(o) → { paint(model) }        o: { host (the element the row goes before), pick(sid), close(sid), add() }
-   model: { on, wins: [{sid, main, title}], view, reading: {sid, title} | null, state: {sid: "busy"|"idle"|"waiting"},
+   model: { on, wins: [{sid, main, title, engine: "claude"|"codex", model}], view, reading: {sid, title} | null, state: {sid: "busy"|"idle"|"waiting"},
             unread: {sid: true}, opening: n, adding: bool, max: n, tight: bool (the machine is short of memory), why, ai: name } */
 (function () {
   "use strict";
@@ -12,6 +12,7 @@
   var EYE = '<svg class="te" viewBox="0 0 44 24" aria-hidden="true"><path d="M2 12C10 3.5 34 3.5 42 12C34 20.5 10 20.5 2 12Z"/><circle cx="22" cy="12" r="6.6"/></svg>';
   var X = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6"/></svg>';
   var PLUS = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9"/></svg>';
+  var GPT = '<svg class="tg" viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1.2L8.8 5L5 8.8L1.2 5Z"/></svg>';   // a tab on GPT: a small lozenge before its name
 
   window.NyxTabs = function (o) {
     var el = document.createElement("nav"); el.className = "tabs"; el.id = "tabs"; el.hidden = true; el.setAttribute("aria-label", "Windows");
@@ -27,8 +28,8 @@
         var st = m.state[w.sid] || "", on = w.sid === m.view, name = w.title || (w.main ? m.ai : "new window");
         h += '<div class="tab' + (on ? " on" : "") + (w.main ? " main" : "") + (st === "busy" ? " busy" : st === "waiting" ? " ask" : "") +
           (m.unread[w.sid] && !on ? " new" : "") + (w.title ? "" : " untitled") + '" data-sid="' + esc(w.sid) + '">' +
-          '<button type="button" class="tb" data-a="pick" title="' + esc(name + (w.main ? " · the main window" : "")) + '"' + (on ? ' aria-current="page"' : "") + ">" +
-          (w.main ? EYE : "") + '<i class="mk" aria-hidden="true"></i><span>' + esc(name) + "</span></button>" +
+          '<button type="button" class="tb" data-a="pick" title="' + esc(name + (w.main ? " · the main window" : "") + (w.engine === "codex" && w.model ? " · " + w.model : "")) + '"' + (on ? ' aria-current="page"' : "") + ">" +
+          (w.main ? EYE : "") + (w.engine === "codex" ? GPT : "") + '<i class="mk" aria-hidden="true"></i><span>' + esc(name) + "</span></button>" +
           (w.main ? "" : '<button type="button" class="tx" data-a="close" aria-label="Close this tab">' + X + "</button>") + "</div>";
       });
       if (m.reading) h += '<div class="tab on read" data-sid="' + esc(m.reading.sid) + '"><span class="tb"><em>reading</em><span>' + esc(m.reading.title || "an earlier window") + "</span></span></div>";

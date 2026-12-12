@@ -1275,7 +1275,7 @@ def register(app, g, x):
         for w in ws:
             if w["sid"]:
                 read_log(w["sid"])   # (cheap once read: only what's new)
-        out = [{"sid": w["sid"], "main": w["main"], "title": title_of(w["sid"], items) if w["sid"] else "",
+        out = [{"sid": w["sid"], "main": w["main"], "title": (title_of(w["sid"], items) or (CX["title"](w["sid"]) if CX and CX["chained"](w["sid"]) else "")) if w["sid"] else "",
                 "engine": CX["engine_of"](w["sid"]) if CX and w["sid"] else "claude"} for w in ws]
         if CX:
             try:
@@ -1875,14 +1875,19 @@ def register(app, g, x):
         name = window_of(sid)
         return window_state(name).get("mode") if name else None
 
+    def effort_of(sid):
+        name = window_of(sid)
+        return window_state(name).get("effort") if name else None
+
     async def ready_sid(sid):
         name = await asyncio.to_thread(window_of, sid)
         if not name:
             raise HTTPException(status_code=503, detail="the window isn't open")
         return await ready(name=name)
 
-    async def claude_model(name, mid):
-        """After a switch back from GPT: the window takes the model that was picked, once it is at its input box."""
+    async def claude_model(name, mid, effort=None):
+        """After a switch back from GPT: the window takes the model that was picked (and the effort the tab had, where
+        Claude has that level), once it is at its input box."""
         for _ in range(60):
             try:
                 if await ready(name=name):
@@ -1893,6 +1898,13 @@ def register(app, g, x):
         await refresh(wait=12)
         if mid in {m["id"] for m in models()}:
             await apply_model(mid, name)
+        if effort in LEVELS and effort != window_state(name).get("effort"):
+            await apply_effort(effort, name)
+
+    def set_title(sid, t):
+        d = meta_load()
+        d["items"].setdefault(sid, {})["title"] = t[:80]
+        meta_save(d)
 
     def move_meta(old, new):
         d = meta_load()
@@ -1905,7 +1917,7 @@ def register(app, g, x):
         "data_dir": data_dir, "WORK_DIR": WORK_DIR, "COMPANION_DIR": COMPANION_DIR, "KEYS_FILE": x.get("KEYS_FILE"),
         "read_log": read_log, "session_file": session_file, "title_of": title_of, "models": models, "outbox_att": outbox_att,
         "window_of": window_of, "open_side": open_side, "close_side": close_side, "main_sid": lambda: str(session_meta().get("sessionId") or ""),
-        "meta_items": lambda: meta_load()["items"], "move_meta": move_meta, "model_of": model_of, "mode_of": mode_of,
+        "meta_items": lambda: meta_load()["items"], "move_meta": move_meta, "set_title": set_title, "model_of": model_of, "mode_of": mode_of, "effort_of": effort_of,
         "ready": ready_sid, "say": say, "prefix": prefix, "claude_model": claude_model, "refresh": refresh}))
     if x.get("NOTE_ROUTE") is not None:   # while the main tab runs on GPT, the app's notes for the companion go to its thread
         x["NOTE_ROUTE"]["fn"] = CX["route_note"]

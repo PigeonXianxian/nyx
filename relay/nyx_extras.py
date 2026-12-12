@@ -476,6 +476,13 @@ def register(app, g):
             m = await asyncio.to_thread(window_meter, m, name)
             if cc.get("enrich"):
                 m = await cc["enrich"](m, name)
+        if X and m.get("cc"):   # GPT's models too: a pick of one hands this tab over to GPT
+            try:
+                await X["models"]()
+                m["models"] = [dict(x, engine="claude") for x in m.get("models") or []] + [x for x in X["all_models"]() if x.get("engine") == "codex"]
+                m["engine"] = "claude"
+            except Exception:
+                pass
         try:
             m["chosen"] = model_file.read_text(encoding="utf-8").strip() or None
         except Exception:
