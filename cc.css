@@ -29,6 +29,8 @@
 .moon .o{ fill:none; stroke:var(--ink); stroke-width:.9; }
 .moon .l{ fill:var(--blue); }
 .moon .h{ fill:none; stroke:var(--blue); stroke-width:.75; stroke-dasharray:1.3 1.15; }
+.moon .h.w{ stroke-dasharray:none; stroke-width:.6; }   /* persistent: the ring kept whole */
+.moon .s{ fill:var(--paper); stroke:var(--blue); stroke-width:.7; }   /* the small moons on the ring: ultra's helpers, persistent's course */
 
 /* ── the slip: a small sheet of the same paper, risen above the writing line ── */
 .slip{ position:absolute; z-index:12; left:0; right:0; bottom:calc(100% + 2px); max-height:min(56vh, 460px); overflow-y:auto; overscroll-behavior:contain;
@@ -60,9 +62,10 @@
 .slip .r.md .ds, .slip .r.arg .ds{ grid-column:2 / -1; }
 .slip .r.arg:not(:has(svg)){ grid-template-columns:auto 1fr; } .slip .r.arg:not(:has(svg)) .ds{ grid-column:1 / -1; }
 .slip .r.more .nm{ color:var(--soft); font-size:13.5px; }
+.slip .sec.here{ color:var(--blue); }   /* the model picker: the family this tab is on */
 .slip .sf{ margin:9px 18px 2px; font:italic 400 12.5px/1.45 var(--latin); letter-spacing:.04em; color:var(--faint); white-space:normal; }
-/* effort: five moons in a row */
-.slip .moons{ display:grid; grid-template-columns:repeat(5, 1fr); padding:12px 8px 0; }
+/* effort: the moons in a row (five for Claude; seven for the GPT models that go past max) */
+.slip .moons{ display:grid; grid-auto-flow:column; grid-auto-columns:1fr; padding:12px 8px 0; }
 .slip .r.mn{ display:flex; flex-direction:column; align-items:center; gap:7px; padding:9px 0 8px; }
 .slip .r.mn .moon{ width:27px; height:27px; } .slip .r.mn .moon .o{ stroke-width:.7; }
 .slip .r.mn .nm{ font-size:14.5px; }
@@ -132,7 +135,7 @@
 
 /* the gauge grew: let it scroll inside the page; effort as five moons in a row, the word under each */
 .meter .sheet{ max-height:calc(100% - env(safe-area-inset-top) - 24px); overflow-y:auto; overscroll-behavior:contain; }
-.meter .models.eff > div{ display:grid; grid-template-columns:repeat(5, 1fr); gap:0; }
+.meter .models.eff > div{ display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:0; }
 .meter .models.eff button{ flex-direction:column; gap:7px; padding:8px 0 6px; }
 .meter .models.eff .moon{ width:20px; height:20px; } .meter .models.eff .moon .o{ stroke-width:.75; }
 
@@ -305,6 +308,8 @@ footer.write .line{ position:relative; }
 .tab.untitled .tb > span{ color:var(--faint); }
 .tab .te{ flex:none; width:15px; height:9px; fill:none; stroke:currentColor; stroke-width:2.6; }
 .tab .te circle{ fill:var(--blue); stroke:none; }
+.tab .tg{ flex:none; width:7px; height:7px; fill:none; stroke:currentColor; stroke-width:1.3; }   /* on GPT */
+.tab.on .tg{ stroke:var(--blue); }
 /* the open one: the page's own paper, its edges carried up from the page, nothing under it */
 .tab.on{ z-index:1; height:31px; background:var(--paper); box-shadow:inset 1px 0 0 var(--river), inset -1px 0 0 var(--river), inset 0 1px 0 var(--river), 0 1px 0 var(--paper); }
 .tab.on .tb{ color:var(--ink); cursor:default; }
@@ -339,6 +344,7 @@ footer.write .line{ position:relative; }
   .tab.on{ height:calc(var(--u) * 1.95); }
   .tab .tb{ font-size:calc(var(--u) * .8); padding:0 calc(var(--u) * .7); gap:calc(var(--u) * .4); }
   .tab .te{ width:calc(var(--u) * .95); height:calc(var(--u) * .56); }
+  .tab .tg{ width:calc(var(--u) * .45); height:calc(var(--u) * .45); }
   .tadd{ width:calc(var(--u) * 1.8); height:calc(var(--u) * 1.6); }
   .tabbed #log{ padding-top:calc(var(--u) * 1.2); }
 }

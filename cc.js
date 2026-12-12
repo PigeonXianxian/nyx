@@ -10,14 +10,20 @@
   "use strict";
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   var LEVELS = ["low", "medium", "high", "xhigh", "max"];
-  var LV = { low: ["quick", "浅"], medium: ["steady", "中"], high: ["deep", "深"], xhigh: ["deeper", "更深"], max: ["deepest", "最深"] };
+  var LV = { low: ["quick", "浅"], medium: ["steady", "中"], high: ["deep", "深"], xhigh: ["deeper", "更深"], max: ["deepest", "最深"],
+    ultra: ["ultra", "分工"], persistent: ["persistent", "长跑"] };
   var LV_DESC = { low: "Answers fast, thinks little.", medium: "A little thought first.", high: "Thinks it through.",
-    xhigh: "Takes its time on hard things.", max: "Thinks longest; uses the most of your limits." };
+    xhigh: "Takes its time on hard things.", max: "Thinks longest; uses the most of your limits.",
+    ultra: "Thinks longest, and hands parts of the work to helpers.", persistent: "Keeps at a long task until it is done." };
   // the moon's lit part, waxing from the right: a sliver, half, gibbous, full; max is full with a ring round it
   var LIT = { low: '<path d="M8 2A6 6 0 0 1 8 14A3.5 6 0 0 0 8 2Z"/>', medium: '<path d="M8 2A6 6 0 0 1 8 14Z"/>',
-    high: '<path d="M8 2A6 6 0 0 1 8 14A3.4 6 0 0 1 8 2Z"/>', xhigh: '<circle cx="8" cy="8" r="6"/>', max: '<circle cx="8" cy="8" r="6"/>' };
+    high: '<path d="M8 2A6 6 0 0 1 8 14A3.4 6 0 0 1 8 2Z"/>', xhigh: '<circle cx="8" cy="8" r="6"/>', max: '<circle cx="8" cy="8" r="6"/>',
+    ultra: '<circle cx="8" cy="8" r="6"/>', persistent: '<circle cx="8" cy="8" r="6"/>' };
+  // past max (GPT): ultra has two small moons on its ring, the helpers; persistent's ring is drawn whole, a course kept
+  var RING = { max: '<circle class="h" cx="8" cy="8" r="7.5"/>', ultra: '<circle class="h" cx="8" cy="8" r="7.5"/><circle class="s" cx="13.3" cy="2.7" r="1.25"/><circle class="s" cx="2.7" cy="13.3" r="1.25"/>',
+    persistent: '<circle class="h w" cx="8" cy="8" r="7.5"/><circle class="s" cx="15.5" cy="8" r="1.25"/>' };
   function moon(lv) {
-    return '<svg class="moon" viewBox="0 0 16 16" aria-hidden="true">' + (lv === "max" ? '<circle class="h" cx="8" cy="8" r="7.5"/>' : "") +
+    return '<svg class="moon" viewBox="0 0 16 16" aria-hidden="true">' + (RING[lv] || "") +
       '<g class="l">' + (LIT[lv] || "") + '</g><circle class="o" cx="8" cy="8" r="6"/></svg>';
   }
   var MODES = ["default", "acceptEdits", "plan", "auto"];
@@ -110,7 +116,7 @@
       strip.hidden = !(m && m.cc);
       if (strip.hidden) return;
       var md = m.mode || "", pend = m.pending || {};
-      strip.querySelector('[data-k="mode"]').innerHTML = mark(md) + "<span>" + esc((MODE[md] || {}).name || md || "mode") + "</span>";
+      strip.querySelector('[data-k="mode"]').innerHTML = mark(md) + "<span>" + esc((MODE[md] || {}).name || md || "mode") + "</span>" + (pend.mode && pend.mode !== md ? '<small>→ ' + esc((MODE[pend.mode] || {}).name || pend.mode) + "</small>" : "");
       strip.querySelector('[data-k="mode"]').className = md === "plan" ? "plan" : "";
       strip.querySelector('[data-k="model"]').innerHTML = "<span>" + esc(modelName(m) || "model") + "</span>" + (pend.model ? '<small>→ ' + esc(pend.model) + "</small>" : "");
       strip.querySelector('[data-k="effort"]').innerHTML = moon(m.effort) + "<span>" + esc(m.effort || "effort") + "</span>" + (pend.effort && pend.effort !== m.effort ? '<small>→ ' + esc(pend.effort) + "</small>" : "");
@@ -139,17 +145,23 @@
         h = head("Permission", "权限") + (m.modes || MODES.map(function (x) { return { id: x }; })).map(function (x) {
           var d = MODE[x.id] || {}; rows.push({ act: function () { setMode(x.id); } });
           return '<button type="button" class="r md' + (x.id === m.mode ? " cur" : "") + '" data-i="' + (rows.length - 1) + '">' + mark(x.id) +
-            '<span class="nm">' + esc(d.name || x.name || x.id) + "<small>" + esc(d.zh || "") + '</small></span><span class="ds">' + esc(d.desc || "") + "</span></button>";
-        }).join("") + '<p class="sf">shift+tab in Claude Code · 切换立即生效</p>';
+            '<span class="nm">' + esc(d.name || x.name || x.id) + "<small>" + esc(d.zh || "") + '</small></span><span class="ds">' + esc(x.desc || d.desc || "") + "</span></button>";
+        }).join("") + (m.engine === "codex" ? "" : '<p class="sf">shift+tab in Claude Code · 切换立即生效</p>');
       } else if (k === "model") {
-        var ms = m.models || [], cur = m.model || {}, main = ms.filter(function (x) { return !x.more; }), more = ms.filter(function (x) { return x.more; });
+        var ms = m.models || [], cur = m.model || {}, more = ms.filter(function (x) { return x.more; });
+        var eng = function (x) { return x.engine === "codex" ? "codex" : "claude"; };
+        var both = ms.some(function (x) { return eng(x) === "codex"; }) && ms.some(function (x) { return eng(x) === "claude"; });
+        var group = function (e, name) {
+          var g = ms.filter(function (x) { return eng(x) === e && !x.more; });
+          return g.length ? (both ? '<div class="sec' + ((m.engine === "codex") === (e === "codex") ? " here" : "") + '">' + name + "</div>" : "") + g.map(row).join("") : "";
+        };
         var row = function (x) {
           rows.push({ act: function () { setModel(x.id); } });
           var on = x.id === cur.id || (!ms.some(function (y) { return y.id === cur.id; }) && x.model === cur.model && x.id !== "default");
           return '<button type="button" class="r mo' + (on ? " cur" : "") + '" data-i="' + (rows.length - 1) + '"><span class="nm">' + esc(x.id === "default" ? "Default" : x.name) +
             '</span><span class="hn">' + esc(x.id === "default" ? ((x.desc || "").split(" · ")[0] || "") : x.id) + '</span><span class="ds">' + esc(x.id === "default" ? "recommended · " + ((x.desc || "").split(" · ")[1] || "") : x.desc || "") + "</span></button>";
         };
-        h = head("Model", "模型") + (ms.length ? main.map(row).join("") : '<p class="sf">The window hasn’t said which models there are yet.</p>') +
+        h = head("Model", "模型") + (ms.length ? group("claude", "Claude") + group("codex", "GPT") : '<p class="sf">The window hasn’t said which models there are yet.</p>') +
           (more.length ? '<button type="button" class="r more" data-more="1"><span class="nm">' + (moreOpen ? "fewer" : "older models") + '</span><span class="hn">' + more.length + "</span></button>" + (moreOpen ? more.map(row).join("") : "") : "") +
           '<p class="sf">' + (m.pending && m.pending.model ? "→ " + esc(m.pending.model) + " once it has finished this turn" : "This window only; your default stays") + "</p>";
       } else if (k === "effort") {
@@ -225,7 +237,7 @@
     function argRows(c, a) {
       var m = M || {}, opts = [];
       if (c.name === "effort") opts = (m.efforts || LEVELS).map(function (x) { return { v: x, html: moon(x) + '<span class="nm">' + x + '</span><span class="ds">' + esc(LV_DESC[x]) + "</span>", cur: x === m.effort }; });
-      else if (c.name === "mode") opts = MODES.map(function (x) { return { v: x === "default" ? "ask" : x === "acceptEdits" ? "edits" : x, html: mark(x) + '<span class="nm">' + MODE[x].name + '</span><span class="ds">' + esc(MODE[x].desc) + "</span>", cur: x === m.mode }; });
+      else if (c.name === "mode") opts = MODES.map(function (x) { var own = ((m.modes || []).filter(function (y) { return y.id === x; })[0] || {}).desc; return { v: x === "default" ? "ask" : x === "acceptEdits" ? "edits" : x, html: mark(x) + '<span class="nm">' + MODE[x].name + '</span><span class="ds">' + esc(own || MODE[x].desc) + "</span>", cur: x === m.mode }; });
       else if (c.name === "model") opts = (m.models || []).filter(function (x) { return !x.more || a; }).map(function (x) { return { v: x.id, html: '<span class="nm">' + esc(x.id) + '</span><span class="hn">' + esc(x.name) + '</span><span class="ds">' + esc(x.desc) + "</span>", cur: x.id === (m.model || {}).id }; });
       else if (c.hint && /^\[[^\]]*\|/.test(c.hint)) opts = c.hint.replace(/^\[|\].*$/g, "").split("|").filter(function (x) { return x && !/[<\s]/.test(x); }).map(function (x) { return { v: x, html: '<span class="nm">' + esc(x) + "</span>" }; });
       opts = opts.filter(function (x) { return !a || x.v.indexOf(a) === 0; });
@@ -273,8 +285,11 @@
       return post("/app/cc/effort", tab({ level: lv, note: !!note })).then(function (r) { if (M) M.effort = r.pending ? M.effort : lv; paint(); after(r, "Effort → " + lv); }, function (e) { o.toast("Effort didn’t change: " + why(e)); });
     }
     function setMode(md, note) {
-      close(); if (M) { M.mode = md; paint(); }
-      return post("/app/cc/mode", tab({ mode: md, note: !!note })).then(function () { after(null, "Mode → " + MODE[md].name); }, function (e) { o.toast("Mode didn’t change: " + why(e)); o.reload(); });
+      close(); var was = M && M.mode; if (M) { M.mode = md; paint(); }
+      return post("/app/cc/mode", tab({ mode: md, note: !!note })).then(function (r) {
+        if (r && r.pending && M) { M.mode = was; M.pending = Object.assign({}, M.pending || {}, { mode: md }); paint(); }   // the turn under way keeps its own
+        after(r && r.pending ? r : null, "Mode → " + MODE[md].name);
+      }, function (e) { o.toast("Mode didn’t change: " + why(e)); o.reload(); });
     }
     function runTerminal(t) {
       var g = o.ghost(t, "typing it into the window…");
@@ -342,7 +357,8 @@
       }).join("");
       var p = m.pending || {};
       e.querySelector("p").textContent = p.effort && p.effort !== m.effort ? "→ " + p.effort + " once it has finished this turn" : LV_DESC[m.effort] || "";
-      d.querySelector("p").textContent = (MODE[m.mode] || {}).desc || "";
+      var cur = (m.modes || []).filter(function (x) { return x.id === m.mode; })[0] || {};
+      d.querySelector("p").textContent = p.mode && p.mode !== m.mode ? "→ " + ((MODE[p.mode] || {}).name || p.mode) + " once it has finished this turn" : cur.desc || (MODE[m.mode] || {}).desc || "";
     }
     document.addEventListener("click", function (ev) {
       var b = ev.target.closest("#mEffort button[data-lv], #mMode button[data-md]"); if (!b) return;
@@ -384,7 +400,7 @@
         '<button type="button" class="st" data-a="pick"><i class="dot"></i><span class="tt">' + esc(sname(w)) + '</span><span class="mt">' + meta + "</span>" +
         (w.last_text && w.last_text !== w.title ? '<span class="lx">' + esc(w.last_text) + "</span>" : "") + "</button>" +
         '<button type="button" class="more" data-a="row" aria-label="More for this session" aria-expanded="' + open_ + '"><i></i><i></i><i></i></button>' +
-        (open_ ? '<div class="sa">' + (CC() && !w.open && !w.readonly ? '<button type="button" data-a="tab">open in a tab</button><button type="button" data-a="carry">carry on in the main window</button>' : "") +
+        (open_ ? '<div class="sa">' + (CC() && !w.open && !w.readonly ? '<button type="button" data-a="tab">open in a tab</button>' + (w.engine === "codex" ? "" : '<button type="button" data-a="carry">carry on in the main window</button>') : "") +
           (CC() && w.open && !w.current ? '<button type="button" data-a="close">close its tab</button>' : "") + '<button type="button" data-a="rename">rename</button>' +
           '<span class="fl"><em>group</em>' + [{ id: "", name: "none" }].concat(groups).map(function (g) { return '<button type="button" data-a="file" data-g="' + esc(g.id) + '"' + ((w.group || "") === g.id ? ' class="on"' : "") + ">" + esc(g.name) + "</button>"; }).join("") +
           '<button type="button" data-a="file" data-g="+" class="add">+ new</button></span>' + (w.open ? "" : '<button type="button" data-a="arch">' + (w.archived ? "unarchive" : "archive") + "</button>") + "</div>" : "") + "</div>";

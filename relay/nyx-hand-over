@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""nyx-hand-over <path> [--note "a line to go with it"]
+
+Gives a file to the person on the Nyx page: it is copied to the relay's outbox and shows in the chat as a card they can
+download (pictures are previewed). The GPT windows' way of doing what Claude Code's hand_over tool does; the line it prints
+("handed over: <where> (<bytes> bytes)") is what the page reads to put the card in the chat.
+
+The relay's key is read from relay.env next to this file (RELAY_SECRET) and never printed.
+Part of the Nyx relay, a modified Tidal Echo, GNU AGPL v3.
+"""
+import argparse
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent
+
+
+def secret():
+    v = os.environ.get("RELAY_SECRET", "")
+    if v:
+        return v
+    try:
+        for line in (HERE / "relay.env").read_text(encoding="utf-8").splitlines():
+            k, _, val = line.partition("=")
+            if k.strip() == "RELAY_SECRET":
+                return val.strip().strip("'\"")
+    except OSError:
+        pass
+    return ""
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="nyx-hand-over", description="Give a file to the person on the Nyx page.")
+    ap.add_argument("path")
+    ap.add_argument("note", nargs="?", default="")
+    ap.add_argument("--note", dest="note2", default="")
+    a = ap.parse_args()
+    p = Path(a.path).expanduser()
+    if not p.is_file():
+        sys.exit(f"nyx-hand-over: no such file: {p}")
+    key = secret()
+    if not key:
+        sys.exit("nyx-hand-over: the relay's key isn't set up on this machine")
+    url = os.environ.get("RELAY_URL", "http://127.0.0.1:3011").rstrip("/")
+    q = urllib.parse.urlencode({"name": p.name, "note": (a.note2 or a.note)[:2000]})
+    req = urllib.request.Request(f"{url}/channel/outbox?{q}", data=p.read_bytes(), method="POST",
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/octet-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            import json
+            d = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        sys.exit(f"nyx-hand-over: the relay answered HTTP {e.code}")
+    except OSError as e:
+        sys.exit(f"nyx-hand-over: couldn't reach the relay ({type(e).__name__})")
+    print(f"handed over: {d['path']} ({d['size']} bytes)")
+
+
+if __name__ == "__main__":
+    main()

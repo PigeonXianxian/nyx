@@ -209,6 +209,61 @@ def input_box_showing(pane):
 
 
 def register(app, g):
+    # Before anything takes its copy of broadcast: a note for the companion (what goes to /channel/in) is handed to the GPT
+    # side first, which takes it while the main tab runs on GPT (nyx_codex.py); otherwise it goes to the Claude window.
+    NOTE_ROUTE = {"fn": None, "will": None}
+    _broadcast, _inbound = g["broadcast"], g["inbound_history"]
+
+    def mark(mid, to):
+        """Where a message went, on the message itself ({"routed": "gpt"} in its meta): the window's catch-up leaves out
+        what the GPT tab had. Marked before it goes, so a reconnect meanwhile can't hand it to the window as well."""
+        try:
+            conn = sqlite3.connect(g["DB_PATH"], timeout=10)
+            try:
+                if to:
+                    conn.execute("UPDATE messages SET meta = json_set(coalesce(nullif(meta, ''), '{}'), '$.routed', ?) WHERE id = ?", (to, mid))
+                else:
+                    conn.execute("UPDATE messages SET meta = json_remove(meta, '$.routed') WHERE id = ? AND coalesce(meta, '') != ''", (mid,))
+                conn.commit()
+            finally:
+                conn.close()
+            return True
+        except sqlite3.Error as e:
+            print(f"[nyx] couldn't mark message {mid}: {e}")
+            return False
+
+    async def routed(subs, payload):
+        if subs is g["plugin_subs"] and NOTE_ROUTE["fn"]:
+            mid = payload.get("id") if isinstance(payload.get("id"), int) else None
+            try:
+                will = NOTE_ROUTE["will"](payload) if NOTE_ROUTE["will"] else True
+            except Exception:
+                will = False
+            if will and mid is not None and not await asyncio.to_thread(mark, mid, "gpt"):
+                will = False   # not marked, so the window's catch-up could hand it over again: it goes to the window instead
+            if will:
+                try:
+                    if await NOTE_ROUTE["fn"](payload):
+                        return
+                except Exception as e:
+                    print(f"[nyx] a note for the GPT tab didn't go: {e}")
+                if mid is not None:   # it goes to the window after all
+                    await asyncio.to_thread(mark, mid, None)
+        await _broadcast(subs, payload)
+    g["broadcast"] = routed
+
+    def inbound(since, limit):
+        """What the window catches up on when its channel reconnects: not what the GPT tab had (read on past those, so a
+        long run of them can't hold the rest back)."""
+        out, cur = [], since
+        while len(out) < limit:
+            rows = _inbound(cur, limit)
+            out += [m for m in rows if (m.get("meta") or {}).get("routed") != "gpt"]
+            if len(rows) < limit:
+                break
+            cur = rows[-1]["id"]
+        return out[:limit]
+    g["inbound_history"] = inbound
     import nyx_town   # the memory town: /app/memtown*
     nyx_town.register(app, g)
     import nyx_group   # the group chat: /g on the first companion's relay, /channel/inject on every relay
@@ -431,6 +486,9 @@ def register(app, g):
     @app.get("/app/agents")
     async def agents_list(request: Request, sid: str = ""):
         check_auth(request)
+        X = cc.get("codex")
+        if X and sid and X["owns"](sid):
+            return {"agents": []}
         name = await asyncio.to_thread(window_of, sid)
         return {"agents": await asyncio.to_thread(agents_now, name) if name else []}
 
@@ -440,6 +498,15 @@ def register(app, g):
     async def meter_get(request: Request, sid: str = ""):
         """sid: the window (tab) on the page; the main one if left out."""
         check_auth(request)
+        X = cc.get("codex")
+        tab = sid or str(session_meta().get("sessionId") or "")
+        if X and tab and X["owns"](tab):
+            m = await X["meter"](tab)
+            try:
+                m["chosen"] = model_file.read_text(encoding="utf-8").strip() or None
+            except Exception:
+                m["chosen"] = None
+            return m
         name = (await asyncio.to_thread(window_of, sid) or TMUX) if backend() != "codex" else TMUX
         m = current_meter()
         if not m and backend() != "codex" and cc.get("enrich"):
@@ -450,6 +517,15 @@ def register(app, g):
             m = await asyncio.to_thread(window_meter, m, name)
             if cc.get("enrich"):
                 m = await cc["enrich"](m, name)
+        if X and m.get("cc"):   # GPT's models too (enrich has put them in, unless it couldn't): a pick of one hands this tab over
+            try:
+                ms = [x if x.get("engine") else dict(x, engine="claude") for x in m.get("models") or []]
+                if not any(x["engine"] == "codex" for x in ms):
+                    await X["models"]()
+                    ms += [x for x in X["all_models"]() if x.get("engine") == "codex"]
+                m["models"], m["engine"] = ms, "claude"
+            except Exception:
+                pass
         try:
             m["chosen"] = model_file.read_text(encoding="utf-8").strip() or None
         except Exception:
@@ -678,7 +754,7 @@ def register(app, g):
         await broadcast(plugin_subs, {"content": (
             f"(An automatic note from the app, not typed by {human}.) This is a new window. Here is how the last one ended, "
             f"word for word, so you can pick up where you left off. Your memory has the rest. No need to reply to this note.\n\n" + text),
-            "user": "app", "ts": now_iso(), "attachments": []})
+            "user": "app", "ts": now_iso(), "attachments": [], "window_only": True})
     ctx = {"nudged_sid": "", "nudged_at": None}
     SID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     win_cache = {}
@@ -939,6 +1015,10 @@ def register(app, g):
     async def window_get(request: Request, sid: str = ""):
         """sid: a tab's window; the main one if left out (or not open)."""
         check_auth(request)
+        X = cc.get("codex")
+        tab = sid or str(session_meta().get("sessionId") or "")
+        if X and tab and X["owns"](tab):
+            return {**X["window_info"](tab), "line_k": line_k(), "nudged": False, "carry": carry_cfg()}
         name = await asyncio.to_thread(window_of, sid) if sid and backend() != "codex" else None
         u = await asyncio.to_thread(claude_usage, name) if name else await asyncio.to_thread(usage_now)
         m = current_meter() or {}
@@ -965,6 +1045,9 @@ def register(app, g):
             sid = str((await request.json()).get("sid") or "")
         except ValueError:
             sid = ""
+        X = cc.get("codex")
+        if X and X["owns"](sid or str(session_meta().get("sessionId") or "")):
+            return await X["compact"](sid or str(session_meta().get("sessionId") or ""))
         name = await asyncio.to_thread(window_of, sid)
         if not name:
             raise HTTPException(status_code=404, detail="that session isn't open in a window")
@@ -1025,6 +1108,11 @@ def register(app, g):
                 raise HTTPException(status_code=404, detail="no such window")
             queue_cmd("switch", sid=sid)
             return {"ok": True}
+        X = cc.get("codex")
+        if X and SID_RE.match(sid) and (X["owns"](sid) or not (CLAUDE_PROJECT / f"{sid}.jsonl").exists()):   # a GPT conversation: in a tab of its own
+            r = await X["open_thread"](sid)
+            if r:
+                return {"ok": True, "sid": r, "alongside": True, "engine": "codex"}
         if not SID_RE.match(sid) or not (CLAUDE_PROJECT / f"{sid}.jsonl").exists():
             raise HTTPException(status_code=404, detail="no such window")
         if b.get("alongside"):
@@ -1039,7 +1127,11 @@ def register(app, g):
         check_auth(request)
         if backend() == "codex":
             raise HTTPException(status_code=404, detail="Claude Code only")
-        name = await close_side(str((await request.json()).get("sid") or ""))
+        sid = str((await request.json()).get("sid") or "")
+        X = cc.get("codex")
+        if X and X["owns"](sid):
+            return {"ok": True, "window": await X["close"](sid)}
+        name = await close_side(sid)
         return {"ok": True, "window": name}
 
     @app.get("/app/window/cmd")
@@ -1071,7 +1163,7 @@ def register(app, g):
                         f"(An automatic note from the app, not typed by {human}.) The context is at {used // 1000}k, past the "
                         f"{line // 1000}k line {human} set. Save what you want to keep to your memory now (memory/ in your "
                         f"folder), then tell {human} in a sentence. Once you've gone quiet, the app compacts this window."),
-                        "user": "app", "ts": now_iso(), "attachments": []})
+                        "user": "app", "ts": now_iso(), "attachments": [], "window_only": True})
                     continue
                 last = last_reply_at()
                 if last and last > ctx["nudged_at"] and (now - last).total_seconds() >= QUIET_SEC:
@@ -1213,7 +1305,20 @@ def register(app, g):
             if b.get("tool_since"):
                 b["tool_secs"] = int(now - b["tool_since"])
             return b
-        st = await asyncio.to_thread(busy_all, sid)
+        X = cc.get("codex")
+        tab = sid or str(session_meta().get("sessionId") or "")
+        gpt_tab = bool(X and tab and X["owns"](tab))
+        st = await asyncio.to_thread(busy_all, "" if gpt_tab else sid)
+        if X:   # every tab's word: a GPT tab's from its thread (the main one too, while it is on GPT)
+            for w in st["windows"]:
+                if X["owns"](w["sid"]):
+                    w["state"] = X["busy"](w["sid"]).get("state")
+            for w in X["windows"]():
+                if not any(o["sid"] == w["sid"] for o in st["windows"]):
+                    st["windows"].append({"sid": w["sid"], "main": False, "state": X["busy"](w["sid"]).get("state")})
+            if gpt_tab:
+                ws, room = st["windows"], {k: st.get(k) for k in ("room", "room_why", "free_mb", "max")}
+                st = {**X["busy"](tab), "windows": ws, **room}
         try:
             st["pending_effort"] = EFFORT_PENDING.read_text().strip() or None
         except Exception:

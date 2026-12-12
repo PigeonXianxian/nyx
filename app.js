@@ -209,6 +209,8 @@
         return;
       }
       if (ev.type === "cc_held_failed") { if (ev.sid === view) toast("A message didn’t go in after the question — send it again"); return; }
+      if (ev.type === "cc_moved") { if (view === ev.from) { view = ev.to; try { localStorage.setItem("nyx_tab", ev.to); } catch (e) {} } if (unread[ev.from]) { unread[ev.to] = true; delete unread[ev.from]; } return; }
+      if (ev.type === "cc_switch") { if (ev.sid === view) { openView(view); loadMeter(); loadWin(); pollBusy(); } refreshLive(); return; }
       if (ev.type === "cc_windows") { setWins(ev); return; }
       if (ev.type === "typing" && ev.sid && ev.sid !== view) { if (ev.active && isLive(ev.sid)) { wstate[ev.sid] = "busy"; paintTabs(); } return; }   // another tab took a prompt: its star turns now, not at the next poll
       if (ev.id != null && ev.from) { if (ev.kind === "term" && ev.meta && ev.meta.note && (!ev.meta.sid || ev.meta.sid === view)) localCard(ev.text, "", true); return; }   // the relay's own log is not this chat
@@ -264,8 +266,9 @@
   }
   function setWins(d) {   // the windows open now (cc_windows, /app/cc/where)
     if (!d || !d.windows) return;
-    var was = wins.map(function (w) { return w.sid; });
+    var was = wins.map(function (w) { return w.sid; }), wasLive = isLive(view);
     wins = d.windows; wopen = d.opening || 0; room(d);
+    if (view && !wasLive && isLive(view) && key) { loadMeter(); loadWin(); pollBusy(); }   // the tab on the page has just opened (a GPT tab opens before the list says so)
     var fresh_ = wins.filter(function (w) { return was.indexOf(w.sid) < 0; });
     if (adding === true && fresh_.length && !fresh_[0].main) { adding = false; openView(fresh_[0].sid); return; }   // the new tab is up: go to it
     if (adding && adding !== true && isLive(adding)) adding = false;                                              // the earlier one is open in a tab now
@@ -278,6 +281,8 @@
     if (full()) { refuse(wmax + " windows are open, the most at once; close a tab first"); return; }
     adding = true; paintTabs();
     var body = { alongside: true }; if (group) body.group = group;
+    var here = winOf(view), md = meterData;
+    if (here && here.engine === "codex" && md && md.engine === "codex" && md.model) { body.model = md.model.id; body.effort = md.effort; body.mode = md.mode; }
     api("/app/cc/sessions/new", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(function (r) {
       if (adding === true) { adding = false; if (r && r.sid) openView(r.sid); }
       refreshLive();
@@ -834,7 +839,7 @@
     function mark(state, label, onTap) { pending.classList.remove("pending", "failed"); pending.classList.add(state); if (label) pending.querySelector(".t").textContent = label; pending.onclick = onTap || null; }
     // tapping a message that didn't go sends that same message again — its words, pictures, quote, to its own tab — and leaves
     // whatever you have started writing since where it is
-    function fail(e) { mark("failed", e && e.auth ? "key rejected" : "not sent" + (CCMODE && e && e.message && !/HTTP/.test(e.message) ? ": " + e.message : "") + " — tap to retry", e && e.auth ? null : retry); if (e && e.auth) logout(); }
+    function fail(e) { mark("failed", e && e.auth ? "key rejected" : e && e.detail && /504/.test(e.message) ? e.detail : "not sent" + (CCMODE && e && e.message && !/HTTP/.test(e.message) ? ": " + e.message : "") + " — tap to retry", e && e.auth ? null : retry); if (e && e.auth) logout(); }   // 504: no word on whether it went in — the relay says which way it leans
     function missing() { return items.some(function (x) { return x.file && !x.done; }); }
     function retry() {
       mark("pending"); pending.querySelector(".t").innerHTML = hm(new Date().toISOString()) + MARK_WAIT;
@@ -912,12 +917,26 @@
       '<circle class="v" cx="38" cy="38" r="33" pathLength="100" stroke-dasharray="' + v + ' 100"/></svg><b>' + (l.used == null ? "–" : v + "%") + "</b>" +
       "<span>" + esc(l.label || l.key) + "</span><small>" + (l.resets_at ? "resets " + whenReset(l.resets_at) : "") + "</small></div>";
   }
+  function tok(n) { n = +n || 0; return n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n); }
+  function usd(v) { return v >= 100 ? "$" + Math.round(v) : v >= 1 ? "$" + v.toFixed(2) : v > 0 ? "$" + v.toFixed(3) : "$0"; }
+  function useHTML(u, label) {   // tokens, then what they cost at the relay's prices ("≥" where a model there has no price yet)
+    u = u || {};
+    var cost = u.cost != null ? usd(u.cost) : u.cost_part ? "\u2265 " + usd(u.cost_part) : "";
+    var tip = "in " + tok(u.input) + " (cached " + tok(u.cached) + ") \u00b7 out " + tok(u.output) + (u.reasoning ? " (thinking " + tok(u.reasoning) + ")" : "") +
+      (u.cost == null && u.cost_part ? " \u00b7 some calls are of a model with no price set" : "");
+    return '<div title="' + esc(tip) + '"><span>' + label + "</span><b>" + tok(u.total) + "</b><small>" + cost + "</small></div>";
+  }
   function paintMeter() {
     var m = meterData; if (!m) return;
     $("mModel").textContent = (m.model && (m.model.name || m.model.id)) || AI;
     $("mPlan").textContent = [m.backend, m.plan].filter(Boolean).join(" · ");
     $("mRings").innerHTML = (m.limits || []).map(ringHTML).join("") || '<p class="none">no usage limits reported</p>';
-    $("mAsOf").textContent = m.limits_at ? "as Claude Code reported at " + whenReset(m.limits_at) : m.limits_stale || (m.cc && m.limits && m.limits.length) ? "from the status line — may be old" : "";
+    var gpt = m.engine === "codex";
+    var use = gpt && m.usage && !m.usage.error ? m.usage : null;   // the records couldn't be read: no numbers rather than noughts
+    $("mUse").hidden = !use;
+    if (use) $("mUse").innerHTML = [["chat", "this chat"], ["today", "today"], ["week", "week"]].map(function (k) { return useHTML(use[k[0]], k[1]); }).join("");
+    $("mAsOf").textContent = gpt ? (m.limits_at ? "upstream, seen " + whenReset(m.limits_at) : "") : m.limits_at ? "as Claude Code reported at " + whenReset(m.limits_at) : m.limits_stale || (m.cc && m.limits && m.limits.length) ? "from the status line — may be old" : "";
+    $("mWin").classList.toggle("gpt", gpt);
     var c = m.context || {}, cv = pct(c.used_pct);
     $("mCtx").hidden = cv == null;
     $("mCtx").querySelector("b").style.width = (cv || 0) + "%";
@@ -926,8 +945,10 @@
     var actual = m.model && m.model.id, live = m.model_applies === "live";
     var listed = (m.models || []).some(function (x) { return x.id === actual; });
     var cur = (pin && pin.id) || (live && listed ? actual : m.chosen || actual);
+    var lastEng = null;
     $("mList").innerHTML = (m.models || []).filter(function (x) { return !x.more || x.id === cur; }).map(function (x) {   // older models: in the strip's picker
-      return '<button type="button" data-id="' + esc(x.id) + '"' + (x.id === cur ? ' class="on"' : "") + ' title="' + esc(x.desc || "") + '">' + esc(x.id === "default" ? "Default" : x.name || x.id) + "</button>";
+      var e = x.engine === "codex" ? "codex" : "claude", br = lastEng && e !== lastEng ? '<i class="gb"></i>' : ""; lastEng = e;
+      return br + '<button type="button" data-id="' + esc(x.id) + '"' + (x.id === cur ? ' class="on"' : "") + ' title="' + esc(x.desc || "") + '">' + esc(x.id === "default" ? "Default" : x.name || x.id) + "</button>";
     }).join("");
     if (cc) cc.meter(m);
     $("mNote").textContent = pin ? pin.note : m.cc ? (m.pending && m.pending.model ? "→ " + m.pending.model + " once it has finished this turn." : "Applies right away, to this window only.") : live ? "A new pick applies right away." :
