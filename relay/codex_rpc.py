@@ -30,15 +30,17 @@ async def _invoke(fn, *args):
 
 async def _start_daemon():
     binary = shutil.which("codex") or "/usr/bin/codex"
+    # what a login shell would have, and nothing of the relay's own (its secret, its keys): the daemon's commands inherit it
+    env = {k: v for k, v in os.environ.items()
+           if k in ("PATH", "HOME", "USER", "LOGNAME", "LANG", "SHELL", "TERM", "TMPDIR", "CODEX_HOME") or k.startswith("LC_")}
     try:
         proc = await asyncio.create_subprocess_exec(
             binary, "app-server", "daemon", "start",
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, env=env,
         )
-        async with asyncio.timeout(15):
-            if await proc.wait():
-                _log("daemon start exited with", proc.returncode)
-    except (OSError, TimeoutError) as exc:
+        if await asyncio.wait_for(proc.wait(), 15):
+            _log("daemon start exited with", proc.returncode)
+    except (OSError, asyncio.TimeoutError) as exc:
         _log("could not start daemon:", type(exc).__name__)
 
 
@@ -97,10 +99,11 @@ class CodexRPC:
         return self._ws
 
     async def request(self, method, params=None, timeout=60) -> dict:
+        async def go():
+            return await self._call(await self._socket(), method, params)
         try:
-            async with asyncio.timeout(timeout):
-                return await self._call(await self._socket(), method, params)
-        except TimeoutError as exc:
+            return await asyncio.wait_for(go(), timeout)
+        except asyncio.TimeoutError as exc:
             raise CodexError(-32001, f"{method} timed out") from exc
 
     async def notify(self, method, params=None):
@@ -190,12 +193,11 @@ class CodexRPC:
                     future.set_exception(CodexError(-32000, "Codex connection lost"))
 
     async def _initialize(self, ws):
-        async with asyncio.timeout(30):
-            self.server_info = await self._call(ws, "initialize", {
-                "clientInfo": self._client,
-                "capabilities": {"experimentalApi": True},
-            })
-            await self._send(ws, {"method": "initialized"})
+        self.server_info = await asyncio.wait_for(self._call(ws, "initialize", {
+            "clientInfo": self._client,
+            "capabilities": {"experimentalApi": True},
+        }), 30)
+        await self._send(ws, {"method": "initialized"})
         self._ws = ws
         self._ready.set()
         for fn in self._connect_hooks:

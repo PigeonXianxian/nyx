@@ -132,6 +132,33 @@ def new_lines(f, off, size, piece=PIECE):
             yield lines, cut
 
 
+class Kept(dict):
+    """A dict kept in a JSON file: written on every change, read back at start."""
+    def __init__(self, f):
+        self.f = f
+        try:
+            super().__init__(json.loads(f.read_text(encoding="utf-8")))
+        except Exception:
+            super().__init__()
+
+    def _save(self):
+        try:
+            tmp = self.f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.f)
+        except OSError:
+            pass
+
+    def __setitem__(self, k, v):
+        super().__setitem__(k, v)
+        self._save()
+
+    def pop(self, k, *d):
+        v = super().pop(k, *d)
+        self._save()
+        return v
+
+
 def register(app, g, x):
     """x: the locals of nyx_extras.register (tmux, session_meta, claude_busy, claude_restart, window_model …)."""
     check_auth, broadcast, now_iso = g["check_auth"], g["broadcast"], g["now_iso"]
@@ -150,7 +177,7 @@ def register(app, g, x):
     window_room = x["window_room"]
     side_pending = {}   # sid -> {"model": …, "effort": …} waiting for a side window to be quiet
     CX = {}   # the GPT tabs (nyx_codex.py), mounted at the end: a route asks CX["owns"](sid) and hands a GPT tab's request there
-    prefix = {}   # sid -> the hand-over a Claude tab is given with your next message, after a switch back from GPT
+    prefix = Kept(data_dir / "cc_handover.json")   # sid -> the hand-over a Claude tab is given with your next message, after a switch back from GPT
     SWITCH_MARK, SWITCH_END = "(Nyx \u00b7 model switch)", "(Nyx \u00b7 end of the hand-over)"
 
     def gpt(sid):
@@ -647,6 +674,8 @@ def register(app, g, x):
         await refresh(wait=12)
         if mid not in {m["id"] for m in models()}:
             raise HTTPException(status_code=400, detail="unknown model")
+        if CX:
+            CX["unpend"](tab)
         if not await ready(name=name):
             save_pending(name, model=mid)
             return {"ok": True, "pending": True, "model": mid}
@@ -1356,11 +1385,14 @@ def register(app, g, x):
         if len(text) > 60000:
             raise HTTPException(status_code=413, detail="too long")
         sid = str(b.get("sid") or "")
+        if CX:   # its tab is changing engine just now: this goes once it has, to where the tab is then
+            sid = await CX["settle"](sid)
         if gpt(sid):
             return await CX["say"](sid or str(session_meta().get("sessionId") or ""), text, pics)
         tab0 = sid or str(session_meta().get("sessionId") or "")
-        if prefix.get(tab0):   # just back from GPT: what was said there goes in first, with these words
-            text = prefix.pop(tab0) + "\n\n" + SWITCH_END + "\n\n" + text
+        pre = prefix.get(tab0)
+        if pre:   # just back from GPT: what was said there goes in first, with these words (and is let go once they're in)
+            text = pre + "\n\n" + SWITCH_END + "\n\n" + text
         name = await win(sid)   # the tab's window; the main one when the page doesn't say
         st = await asyncio.to_thread(claude_busy, name)
         if st.get("state") == "offline":
@@ -1371,9 +1403,13 @@ def register(app, g, x):
         tab = sid or str(session_meta(name).get("sessionId") or "")
         if not input_box_showing(pane) or held.get(tab):   # a question is up (or others wait before it): it goes in once that is answered (held_watch)
             hold(tab, text)
+            if pre:
+                prefix.pop(tab0, None)
             await tell_question(name, tab)
             return {"ok": True, "held": True}
         went = await submit(name, text)
+        if pre and went in ("sent", "dialog"):
+            prefix.pop(tab0, None)
         if went == "dialog":   # a question came up just as it went in: make sure of it once that is answered
             hold(tab, text, check=True)
             await tell_question(name, tab)
@@ -1489,6 +1525,8 @@ def register(app, g, x):
 
     def in_transcript(sid, text, since):
         L = read_log(sid)
+        if text.startswith(SWITCH_MARK):   # the hand-over isn't read back as words of yours: look for what follows it
+            text = text.split(SWITCH_END, 1)[1].strip() if SWITCH_END in text else ""
         head = squash(split_mark(text)[0])[:40]   # the transcript's copy is read without the device mark
         for m in reversed((L or {}).get("msgs", [])[-60:]):
             if m.get("kind") == "user" and head and squash(m.get("text"))[:40] == head:
@@ -1888,17 +1926,21 @@ def register(app, g, x):
     async def claude_model(name, mid, effort=None):
         """After a switch back from GPT: the window takes the model that was picked (and the effort the tab had, where
         Claude has that level), once it is at its input box."""
-        for _ in range(60):
+        async def idle():   # at its input box with nothing running: nothing typed can land in a question
             try:
-                if await ready(name=name):
-                    break
+                return await ready(name=name)
             except HTTPException:
-                pass
+                return False
+        for _ in range(60):
+            if await idle():
+                break
             await asyncio.sleep(2)
+        else:
+            return
         await refresh(wait=12)
-        if mid in {m["id"] for m in models()}:
+        if mid in {m["id"] for m in models()} and await idle():
             await apply_model(mid, name)
-        if effort in LEVELS and effort != window_state(name).get("effort"):
+        if effort in LEVELS and effort != (await asyncio.to_thread(window_state, name)).get("effort") and await idle():
             await apply_effort(effort, name)
 
     def set_title(sid, t):

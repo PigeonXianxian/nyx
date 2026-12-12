@@ -932,8 +932,9 @@
     $("mPlan").textContent = [m.backend, m.plan].filter(Boolean).join(" · ");
     $("mRings").innerHTML = (m.limits || []).map(ringHTML).join("") || '<p class="none">no usage limits reported</p>';
     var gpt = m.engine === "codex";
-    $("mUse").hidden = !(gpt && m.usage);
-    if (gpt && m.usage) $("mUse").innerHTML = [["chat", "this chat"], ["today", "today"], ["week", "week"]].map(function (k) { return useHTML(m.usage[k[0]], k[1]); }).join("");
+    var use = gpt && m.usage && !m.usage.error ? m.usage : null;   // the records couldn't be read: no numbers rather than noughts
+    $("mUse").hidden = !use;
+    if (use) $("mUse").innerHTML = [["chat", "this chat"], ["today", "today"], ["week", "week"]].map(function (k) { return useHTML(use[k[0]], k[1]); }).join("");
     $("mAsOf").textContent = gpt ? (m.limits_at ? "upstream, seen " + whenReset(m.limits_at) : "") : m.limits_at ? "as Claude Code reported at " + whenReset(m.limits_at) : m.limits_stale || (m.cc && m.limits && m.limits.length) ? "from the status line — may be old" : "";
     $("mWin").classList.toggle("gpt", gpt);
     var c = m.context || {}, cv = pct(c.used_pct);

@@ -116,7 +116,7 @@
       strip.hidden = !(m && m.cc);
       if (strip.hidden) return;
       var md = m.mode || "", pend = m.pending || {};
-      strip.querySelector('[data-k="mode"]').innerHTML = mark(md) + "<span>" + esc((MODE[md] || {}).name || md || "mode") + "</span>";
+      strip.querySelector('[data-k="mode"]').innerHTML = mark(md) + "<span>" + esc((MODE[md] || {}).name || md || "mode") + "</span>" + (pend.mode && pend.mode !== md ? '<small>→ ' + esc((MODE[pend.mode] || {}).name || pend.mode) + "</small>" : "");
       strip.querySelector('[data-k="mode"]').className = md === "plan" ? "plan" : "";
       strip.querySelector('[data-k="model"]').innerHTML = "<span>" + esc(modelName(m) || "model") + "</span>" + (pend.model ? '<small>→ ' + esc(pend.model) + "</small>" : "");
       strip.querySelector('[data-k="effort"]').innerHTML = moon(m.effort) + "<span>" + esc(m.effort || "effort") + "</span>" + (pend.effort && pend.effort !== m.effort ? '<small>→ ' + esc(pend.effort) + "</small>" : "");
@@ -145,8 +145,8 @@
         h = head("Permission", "权限") + (m.modes || MODES.map(function (x) { return { id: x }; })).map(function (x) {
           var d = MODE[x.id] || {}; rows.push({ act: function () { setMode(x.id); } });
           return '<button type="button" class="r md' + (x.id === m.mode ? " cur" : "") + '" data-i="' + (rows.length - 1) + '">' + mark(x.id) +
-            '<span class="nm">' + esc(d.name || x.name || x.id) + "<small>" + esc(d.zh || "") + '</small></span><span class="ds">' + esc(d.desc || "") + "</span></button>";
-        }).join("") + '<p class="sf">shift+tab in Claude Code · 切换立即生效</p>';
+            '<span class="nm">' + esc(d.name || x.name || x.id) + "<small>" + esc(d.zh || "") + '</small></span><span class="ds">' + esc(x.desc || d.desc || "") + "</span></button>";
+        }).join("") + (m.engine === "codex" ? "" : '<p class="sf">shift+tab in Claude Code · 切换立即生效</p>');
       } else if (k === "model") {
         var ms = m.models || [], cur = m.model || {}, more = ms.filter(function (x) { return x.more; });
         var eng = function (x) { return x.engine === "codex" ? "codex" : "claude"; };
@@ -286,7 +286,7 @@
     }
     function setMode(md, note) {
       close(); if (M) { M.mode = md; paint(); }
-      return post("/app/cc/mode", tab({ mode: md, note: !!note })).then(function () { after(null, "Mode → " + MODE[md].name); }, function (e) { o.toast("Mode didn’t change: " + why(e)); o.reload(); });
+      return post("/app/cc/mode", tab({ mode: md, note: !!note })).then(function (r) { after(r && r.pending ? r : null, "Mode → " + MODE[md].name); }, function (e) { o.toast("Mode didn’t change: " + why(e)); o.reload(); });
     }
     function runTerminal(t) {
       var g = o.ghost(t, "typing it into the window…");
@@ -354,7 +354,8 @@
       }).join("");
       var p = m.pending || {};
       e.querySelector("p").textContent = p.effort && p.effort !== m.effort ? "→ " + p.effort + " once it has finished this turn" : LV_DESC[m.effort] || "";
-      d.querySelector("p").textContent = (MODE[m.mode] || {}).desc || "";
+      var cur = (m.modes || []).filter(function (x) { return x.id === m.mode; })[0] || {};
+      d.querySelector("p").textContent = p.mode && p.mode !== m.mode ? "→ " + ((MODE[p.mode] || {}).name || p.mode) + " once it has finished this turn" : cur.desc || (MODE[m.mode] || {}).desc || "";
     }
     document.addEventListener("click", function (ev) {
       var b = ev.target.closest("#mEffort button[data-lv], #mMode button[data-md]"); if (!b) return;

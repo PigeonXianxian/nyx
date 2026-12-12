@@ -212,17 +212,36 @@ def register(app, g):
     # Before anything takes its copy of broadcast: a note for the companion (what goes to /channel/in) is handed to the GPT
     # side first, which takes it while the main tab runs on GPT (nyx_codex.py); otherwise it goes to the Claude window.
     NOTE_ROUTE = {"fn": None}
-    _broadcast = g["broadcast"]
+    _broadcast, _inbound = g["broadcast"], g["inbound_history"]
+    routed_file = Path(g["DB_PATH"]).parent / "gpt_routed.json"   # the messages the GPT tab took: never caught up on by the window
+    try:
+        ROUTED = [int(i) for i in json.loads(routed_file.read_text())]
+    except Exception:
+        ROUTED = []
 
     async def routed(subs, payload):
         if subs is g["plugin_subs"] and NOTE_ROUTE["fn"]:
             try:
                 if await NOTE_ROUTE["fn"](payload):
+                    if isinstance(payload.get("id"), int):
+                        ROUTED.append(payload["id"])
+                        del ROUTED[:-2000]
+                        try:
+                            tmp = routed_file.with_suffix(".tmp")
+                            tmp.write_text(json.dumps(ROUTED))
+                            os.replace(tmp, routed_file)
+                        except OSError:
+                            pass
                     return
             except Exception as e:
                 print(f"[nyx] a note for the GPT tab didn't go: {e}")
         await _broadcast(subs, payload)
     g["broadcast"] = routed
+
+    def inbound(since, limit):   # what the window catches up on when its channel reconnects: not what GPT has had
+        gone = set(ROUTED)
+        return [m for m in _inbound(since, limit) if m.get("id") not in gone]
+    g["inbound_history"] = inbound
     import nyx_town   # the memory town: /app/memtown*
     nyx_town.register(app, g)
     import nyx_group   # the group chat: /g on the first companion's relay, /channel/inject on every relay
@@ -476,11 +495,13 @@ def register(app, g):
             m = await asyncio.to_thread(window_meter, m, name)
             if cc.get("enrich"):
                 m = await cc["enrich"](m, name)
-        if X and m.get("cc"):   # GPT's models too: a pick of one hands this tab over to GPT
+        if X and m.get("cc"):   # GPT's models too (enrich has put them in, unless it couldn't): a pick of one hands this tab over
             try:
-                await X["models"]()
-                m["models"] = [dict(x, engine="claude") for x in m.get("models") or []] + [x for x in X["all_models"]() if x.get("engine") == "codex"]
-                m["engine"] = "claude"
+                ms = [x if x.get("engine") else dict(x, engine="claude") for x in m.get("models") or []]
+                if not any(x["engine"] == "codex" for x in ms):
+                    await X["models"]()
+                    ms += [x for x in X["all_models"]() if x.get("engine") == "codex"]
+                m["models"], m["engine"] = ms, "claude"
             except Exception:
                 pass
         try:

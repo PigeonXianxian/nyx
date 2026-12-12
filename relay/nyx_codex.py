@@ -16,10 +16,12 @@ GPT tab's requests here (owns(sid)).
                   carries on that engine's own earlier session, handed only what was said since. A tab is a chain of at
                   most two sessions, one per engine; when it has a Claude session, that session's id is the tab's id (so
                   every Claude route works as before), else the Codex thread's.
-  The main tab    can switch too. While it is on GPT, the app's notes for the companion (the group chat, the letter's
-                  messages) go to its thread instead of to the Claude window, which stays open and idle.
-  Usage           from the miku relay's own records (cpa-usage-keeper's database, read-only): this conversation, today,
-                  this week; the upstream account's 5-hour / weekly windows. RELAY_KEEPER_DB, RELAY_KEEPER_KEY_ALIAS.
+  The main tab    can switch too. While it is on GPT, the app's notes for the companion (the private chat's messages)
+                  go to its thread instead of to the Claude window, which stays open and idle; the group chat and the
+                  notes about the window itself stay with the window.
+  Usage           from the model relay's own records (cpa-usage-keeper's database, read-only): this conversation,
+                  today, this week; the upstream account's windows (5 hours, a week: whichever it reports).
+                  RELAY_KEEPER_DB, RELAY_KEEPER_KEY_ALIAS; RELAY_CODEX_PLAN names the line in the gauge's head.
 
 Mounted from nyx_cc.register. Part of the Nyx relay, a modified Tidal Echo, GNU AGPL v3.
 """
@@ -41,6 +43,7 @@ from nyx_device import split_mark
 
 KEEPER_DB = os.environ.get("RELAY_KEEPER_DB", "")
 KEEPER_ALIAS = os.environ.get("RELAY_KEEPER_KEY_ALIAS", "")
+CODEX_PLAN = os.environ.get("RELAY_CODEX_PLAN", "")   # what the gauge's head says after "codex", e.g. the relay's name
 USER_TZ = timezone(timedelta(hours=int(os.environ.get("RELAY_USER_UTC_OFFSET", "8"))))   # "today" and "this week" on the person's clock
 GPT_LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 SWITCH_MARK = "(Nyx · model switch)"   # the first words of a hand-over typed into a window: read back as the divider, not as words of yours
@@ -54,12 +57,28 @@ MODES = {
     "plan": {"approvalPolicy": "on-request", "sandbox": {"type": "readOnly", "networkAccess": True}, "approvalsReviewer": "user", "plan": True},
     "auto": {"approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite", "networkAccess": True}, "approvalsReviewer": "auto_review"},
 }
+# where Codex's mode does other than Claude Code's of the same name, the page says what this one does
+MODE_DESC = {"acceptEdits": "Edits and runs in its sandbox; asks to go outside."}
 SANDBOX_NAME = {"workspaceWrite": "workspace-write", "readOnly": "read-only", "dangerFullAccess": "danger-full-access"}
 
 
 ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")   # a Codex thread's id
 TS_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)?$")
 KEEPER_TZ = timezone(timedelta(hours=int(os.environ.get("RELAY_KEEPER_UTC_OFFSET", "8"))))   # the clock the keeper writes its times in
+
+
+def cut(text, n):
+    """At most n characters; where it was cut, it says how long it was."""
+    return text if len(text) <= n else text[:n] + f" … ({len(text)} characters)"
+
+
+def _id_time(t):
+    """When a thread began, from its id (a UUID v7 starts with the time in milliseconds); 0 if it doesn't say."""
+    h = str(t or "").replace("-", "")
+    try:
+        return int(h[:12], 16) / 1000 if len(h) == 32 and h[12] == "7" else 0
+    except ValueError:
+        return 0
 
 
 def _epoch(s):
@@ -158,7 +177,7 @@ def register(app, g, c):
     def th(t):
         if t not in TH:
             TH[t] = {"msgs": [], "seq": seq_read(t), "done": set(), "loaded": False, "loading": None, "buf": [], "turn": None,
-                     "since": 0.0, "tool": None, "detail": "", "tool_since": 0.0, "q": None, "ctx": None, "items": {},
+                     "since": 0.0, "tool": None, "detail": "", "tool_since": 0.0, "q": None, "qq": [], "item_turn": {}, "ctx": None, "items": {},
                      "info": {}, "lock": asyncio.Lock(), "seq_saved": 0}
         return TH[t]
 
@@ -338,6 +357,9 @@ def register(app, g, c):
             key = item.get("id")
             if key:
                 place(T, key)
+            if key and item.get("type") in ("commandExecution", "fileChange"):   # what an approval card asks about
+                T["items"][key] = item
+                T["item_turn"][key] = p.get("turnId")
             if item.get("type") in TOOLS:
                 T["tool"], T["tool_since"] = TOOLS[item["type"]], time.time()
                 T["detail"] = codex_items._line(item.get("command") or item.get("query") or item.get("tool") or "", 60)
@@ -358,7 +380,10 @@ def register(app, g, c):
             await broadcast(g["app_subs"], {"type": "typing", "active": True, "sid": r})
         elif method == "turn/completed":
             turn = p.get("turn") or {}
-            T["turn"], T["tool"] = None, None
+            T["turn"], T["tool"], T["ran"] = None, None, None
+            for Q in list(T["qq"]):   # what it was asking went with the turn (stopped mid-question)
+                if not Q["fut"].done():
+                    Q["fut"].set_result(no_answer(Q))
             n = codex_items.turn_note(turn)
             if n:
                 k = "turn:" + str(turn.get("id"))
@@ -419,7 +444,7 @@ def register(app, g, c):
             if p.get("reason"):
                 text.append({"t": str(p["reason"])})
             text.append({"t": "Run this command?"})
-            text.append({"t": "`" + str(p.get("command") or "")[:1500] + "`"})
+            text.append({"t": "`" + cut(str(p.get("command") or ""), 4000) + "`"})
             if p.get("cwd"):
                 text.append({"t": "in " + str(p["cwd"])})
             ds = p.get("availableDecisions") or ["accept", "acceptForSession", "decline", "cancel"]
@@ -428,15 +453,17 @@ def register(app, g, c):
             item = T["items"].get(p.get("itemId")) or {}
             files = [ch.get("path") for ch in item.get("changes") or [] if ch.get("path")]
             text.append({"t": str(p.get("reason") or "Make these edits?")})
-            for f in files[:8]:
+            for f in files[:12]:
                 text.append({"t": "`" + f + "`"})
+            if len(files) > 12:
+                text.append({"t": f"and {len(files) - 12} more"})
             if p.get("grantRoot"):
                 text.append({"t": "and write under `" + str(p["grantRoot"]) + "` from now on"})
             ds = ["accept", "acceptForSession", "decline", "cancel"]
             options = [{"n": i + 1, "label": label_of(d), "on": i == 0, "own": d == "decline", "d": d} for i, d in enumerate(ds)]
         elif kind == "permissions":
             text.append({"t": str(p.get("reason") or "It asks for more access")})
-            text.append({"t": "`" + json.dumps(p.get("permissions") or {}, ensure_ascii=False)[:600] + "`"})
+            text.append({"t": "`" + cut(json.dumps(p.get("permissions") or {}, ensure_ascii=False), 4000) + "`"})
             options = [{"n": 1, "label": "Allow for this turn", "on": True, "d": {"permissions": p.get("permissions") or {}, "scope": "turn"}},
                        {"n": 2, "label": "Allow for this conversation", "d": {"permissions": p.get("permissions") or {}, "scope": "session"}},
                        {"n": 3, "label": "No", "d": {"permissions": {}, "scope": "turn"}}]
@@ -457,14 +484,25 @@ def register(app, g, c):
             return text, options
 
         sig = f"{kind}:{p.get('itemId')}:{p.get('approvalId') or ''}:{len(answers or {})}"
-        T["q"] = {"kind": kind, "p": p, "fut": fut, "card": card, "answers": answers, "qs": qs, "sig": sig}
+        Q = {"kind": kind, "p": p, "fut": fut, "card": card, "answers": answers, "qs": qs, "sig": sig}
+        T["qq"].append(Q)   # more than one at a time (tools run side by side): shown one after another
+        if not T["q"]:
+            T["q"] = Q
         await tell(r, t)
         try:
             return await fut
         finally:
-            if T["q"] and T["q"]["fut"] is fut:
-                T["q"] = None
+            T["qq"] = [x for x in T["qq"] if x is not Q]
+            if T["q"] is Q:
+                T["q"] = T["qq"][0] if T["qq"] else None
             await tell(r, t)
+
+    def no_answer(Q):
+        if Q["kind"] == "input":
+            return {"answers": {}}
+        if Q["kind"] == "permissions":
+            return {"permissions": {}, "scope": "turn"}
+        return {"decision": "cancel"}
 
     def q_view(t):
         T = TH.get(t)
@@ -492,12 +530,7 @@ def register(app, g, c):
             raise HTTPException(status_code=409, detail="the question has changed; look again")
         lines, opts = Q["card"]()
         if b.get("key") == "Escape":
-            if Q["kind"] == "input":
-                Q["fut"].set_result({"answers": {}})
-            elif Q["kind"] == "permissions":
-                Q["fut"].set_result({"permissions": {}, "scope": "turn"})
-            else:
-                Q["fut"].set_result({"decision": "cancel"})
+            Q["fut"].set_result(no_answer(Q))
             return {"ok": True, "q": None}
         o = next((o for o in opts if o["n"] == int(b.get("pick") or 0)), None)
         if not o:
@@ -630,8 +663,15 @@ def register(app, g, c):
             try:
                 await rpc.request("turn/steer", {"threadId": t, "expectedTurnId": T["turn"], "input": inp}, timeout=30)
                 return {"ok": True, "queued": True}
-            except CodexError:
-                pass   # it ended just now: a turn of its own
+            except CodexError as e:
+                if e.code == -32001:   # no answer in time: it may well have gone in
+                    raise HTTPException(status_code=504, detail="Codex didn't say whether it took that; look before sending it again")
+                for _ in range(20):   # refused: if it is because the turn has just ended, the words start a turn of their own
+                    if not T["turn"]:
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    raise HTTPException(status_code=502, detail="Codex said: " + e.message[:200])
         md = MODES[mode_of(t)]
         p = {"threadId": t, "input": inp, "model": v.get("model") or default_model(), "summary": "auto",
              "approvalPolicy": md["approvalPolicy"], "approvalsReviewer": md["approvalsReviewer"], "sandboxPolicy": md["sandbox"]}
@@ -647,6 +687,7 @@ def register(app, g, c):
             else:
                 raise HTTPException(status_code=502, detail="Codex said: " + e.message[:200])
         T["turn"], T["since"] = (r.get("turn") or {}).get("id") or T["turn"], time.time()
+        T["ran"] = {"model": p["model"], "effort": p["effort"], "mode": mode_of(t)}
         await broadcast(g["app_subs"], {"type": "typing", "active": True, "sid": root_of(sid)})
         return {"ok": True, "queued": False}
 
@@ -655,15 +696,31 @@ def register(app, g, c):
         T = TH.get(t) if t else None
         if not T or not T["turn"]:
             return {"ok": True, "stopped": False, "state": "idle"}
+        turn = T["turn"]
         try:
-            await rpc.request("turn/interrupt", {"threadId": t, "turnId": T["turn"]}, timeout=20)
+            await rpc.request("turn/interrupt", {"threadId": t, "turnId": turn}, timeout=20)
         except CodexError as e:
             raise HTTPException(status_code=502, detail="Codex said: " + e.message[:200])
+        await end_commands(t, T, turn)
         for _ in range(20):
             await asyncio.sleep(0.4)
             if not T["turn"]:
                 break
         return {"ok": True, "stopped": not T["turn"], "state": "busy" if T["turn"] else "idle"}
+
+    async def end_commands(t, T, turn=None):
+        """Stopping a turn stops the commands it began, as Esc does in Claude Code (Codex would keep a long one going as a
+        background terminal); closing the tab (turn None) stops all of them."""
+        try:
+            if turn is None:
+                await rpc.request("thread/backgroundTerminals/clean", {"threadId": t}, timeout=20)
+                return
+            got = await rpc.request("thread/backgroundTerminals/list", {"threadId": t}, timeout=20)
+            for x in got.get("data") or []:
+                if T["item_turn"].get(x.get("itemId")) == turn:
+                    await rpc.request("thread/backgroundTerminals/terminate", {"threadId": t, "processId": x["processId"]}, timeout=20)
+        except CodexError as e:
+            print(f"[codex] the commands of {t[:8]} didn't all stop: {e.message[:120]}")
 
     async def compact(sid):
         t = on_gpt(sid)
@@ -797,87 +854,113 @@ def register(app, g, c):
         return head + "\n\n" + "\n".join(lines) + ("\n\nFull records:\n" + "\n".join(where) if where else "")
 
     sw_lock = asyncio.Lock()
+    SWITCHING = set()   # the tabs changing engine just now
+
+    async def settle(sid):
+        """A message for a tab that is changing engine just now waits for the change to be over; then: the tab's id as it
+        is after it (a tab born on GPT takes its Claude session's)."""
+        if sid and (sid in SWITCHING or root_of(sid) in SWITCHING):
+            async with sw_lock:
+                pass
+        return root_of(sid) if sid else sid
+
+    def unpend(sid):
+        if S["pend"].pop(root_of(sid), None):
+            save()
 
     async def switch(sid, target, effort=None):
         """The tab on sid goes on with a model of the other engine. Raises HTTPException where it can't."""
         async with sw_lock:
             r = root_of(sid)
-            ss = segs(r)
-            going_gpt = is_gpt(target)
-            if not ss:   # a plain Claude tab until now: it becomes a chain of one
-                if going_gpt:
-                    m0 = await asyncio.to_thread(c["model_of"], r)
-                    ss = S["chains"].setdefault(r, {"segs": [{"e": "claude", "sid": r, "lo": -1, "hi": None, "off": 0,
-                                                             "model": m0, "name": name_of(m0 or ""), "at": time.time()}]})["segs"]
-                else:
-                    raise HTTPException(status_code=400, detail="already on Claude")
-            s = ss[-1]
-            if (s["e"] == "codex") == going_gpt:
-                raise HTTPException(status_code=400, detail="same engine")
-            # where the segment on show ends now
+            SWITCHING.add(r)
+            try:
+                return await switch_now(r, target, effort)
+            finally:
+                SWITCHING.discard(r)
+                SWITCHING.discard(root_of(r))
+
+    async def switch_now(r, target, effort):
+        ss = segs(r)
+        going_gpt = is_gpt(target)
+        if not ss:   # a plain Claude tab until now: it becomes a chain of one
+            if going_gpt:
+                m0 = await asyncio.to_thread(c["model_of"], r)
+                ss = S["chains"].setdefault(r, {"segs": [{"e": "claude", "sid": r, "lo": -1, "hi": None, "off": 0,
+                                                         "model": m0, "name": name_of(m0 or ""), "at": time.time()}]})["segs"]
+            else:
+                raise HTTPException(status_code=400, detail="already on Claude")
+        s = ss[-1]
+        if (s["e"] == "codex") == going_gpt:
+            raise HTTPException(status_code=400, detail="same engine")
+
+        async def end_here():   # where the segment on show ends: only once the other side is ready (a switch that fails changes nothing)
             ms = await asyncio.to_thread(seg_msgs, s)
             s["hi"] = max([m["id"] for m in ms if m["id"] > s["lo"]], default=s["lo"])
-            top = s["hi"] + s["off"]
-            if going_gpt:
-                t = member(r, "codex")
-                text = await asyncio.to_thread(hand_text, r, "codex", target)
-                v = S["gpt"].get(t) or {}
-                if t:
-                    T = th(t)
-                    T["loaded"] = False
-                    await load(t)
-                    lo = max([m["id"] for m in T["msgs"]], default=-1)
-                else:
-                    t = await start_thread(target, effort or v.get("effort"), "auto")
-                    lo = -1
-                if not effort:   # the effort the tab had on Claude, where this model has that level; else the thread's own
-                    e0 = await asyncio.to_thread(c["effort_of"], r)
-                    effort = e0 if e0 in ((gpt_model(target) or {}).get("efforts") or []) else v.get("effort")
-                await rpc.request("thread/inject_items", {"threadId": t, "items": [
-                    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}]}, timeout=60)
-                ss.append({"e": "codex", "sid": t, "lo": lo, "hi": None, "off": top + 1 - lo + 1, "model": target, "name": name_of(target), "at": time.time()})
-                S["gpt"][t] = {**v, "tab": r, "model": target, "open": True, "opened": v.get("opened") or time.time(),
-                               "effort": effort or v.get("effort"), "mode": v.get("mode") or c["mode_of"](r) or "auto"}
-                save()
-                if r != main_sid():   # its Claude window is let go (the session stays, to come back to)
-                    try:
-                        await c["close_side"](r)
-                    except HTTPException:
-                        pass
+            return s["hi"] + s["off"]
+        if going_gpt:
+            t = member(r, "codex")
+            text = await asyncio.to_thread(hand_text, r, "codex", target)
+            v = S["gpt"].get(t) or {}
+            if t:
+                T = th(t)
+                T["loaded"] = False
+                await load(t)
+                lo = max([m["id"] for m in T["msgs"]], default=-1)
             else:
-                a = member(r, "claude")
-                text = await asyncio.to_thread(hand_text, r, "claude", target)
-                if a:
-                    name = await asyncio.to_thread(c["window_of"], a)
-                    if not name:
-                        name, now = await c["open_side"](a)
-                        if now and now != a:
-                            raise HTTPException(status_code=500, detail="the window opened another session")
-                    lo = next((x["hi"] for x in reversed(ss) if x["e"] == "claude" and x["hi"] is not None), -1)
-                else:   # born on GPT: a Claude window opens for it, and the tab takes its id
-                    name, a = await c["open_side"]("")
-                    lo = -1
-                ss.append({"e": "claude", "sid": a, "lo": lo, "hi": None, "off": top + 1 - lo + 1, "model": target, "name": name_of(target), "at": time.time()})
-                if r != a:   # the tab's id becomes the Claude session's (every Claude route keys on it)
-                    was = title(r)   # and keeps its name (else Claude Code names it after the hand-over it is given first)
-                    S["chains"][a] = S["chains"].pop(r)
-                    for v in S["gpt"].values():
-                        if v.get("tab") == r:
-                            v["tab"] = a
-                    c["move_meta"](r, a)
-                    if was and not (c["meta_items"]().get(a) or {}).get("title"):
-                        c["set_title"](a, was)
-                    await broadcast(g["app_subs"], {"type": "cc_moved", "from": r, "to": a})
-                    r = a
-                for t2, v in S["gpt"].items():
+                t = await start_thread(target, effort or v.get("effort"), "auto")
+                lo = -1
+            if not effort:   # the effort the tab had on Claude, where this model has that level; else the thread's own
+                e0 = await asyncio.to_thread(c["effort_of"], r)
+                effort = e0 if e0 in ((gpt_model(target) or {}).get("efforts") or []) else v.get("effort")
+            await rpc.request("thread/inject_items", {"threadId": t, "items": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}]}, timeout=60)
+            md0 = v.get("mode") or await asyncio.to_thread(c["mode_of"], r) or "auto"
+            top = await end_here()
+            ss.append({"e": "codex", "sid": t, "lo": lo, "hi": None, "off": top + 1 - lo + 1, "model": target, "name": name_of(target), "at": time.time()})
+            S["gpt"][t] = {**v, "tab": r, "model": target, "open": True, "opened": v.get("opened") or time.time(),
+                           "effort": effort or v.get("effort"), "mode": md0 if md0 in MODES else "auto"}
+            save()
+            if r != main_sid():   # its Claude window is let go (the session stays, to come back to)
+                try:
+                    await c["close_side"](r)
+                except HTTPException:
+                    pass
+        else:
+            a = member(r, "claude")
+            text = await asyncio.to_thread(hand_text, r, "claude", target)
+            if a:
+                name = await asyncio.to_thread(c["window_of"], a)
+                if not name:
+                    name, now = await c["open_side"](a)
+                    if now and now != a:
+                        raise HTTPException(status_code=500, detail="the window opened another session")
+                lo = next((x["hi"] for x in reversed(ss) if x["e"] == "claude" and x["hi"] is not None), -1)
+            else:   # born on GPT: a Claude window opens for it, and the tab takes its id
+                name, a = await c["open_side"]("")
+                lo = -1
+            top = await end_here()
+            ss.append({"e": "claude", "sid": a, "lo": lo, "hi": None, "off": top + 1 - lo + 1, "model": target, "name": name_of(target), "at": time.time()})
+            if r != a:   # the tab's id becomes the Claude session's (every Claude route keys on it)
+                was = title(r)   # and keeps its name (else Claude Code names it after the hand-over it is given first)
+                S["chains"][a] = S["chains"].pop(r)
+                for v in S["gpt"].values():
                     if v.get("tab") == r:
-                        v["open"] = False
-                save()
-                c["prefix"][r] = text
-                e1 = next((S["gpt"][x["sid"]].get("effort") for x in reversed(ss) if x["e"] == "codex" and x["sid"] in S["gpt"]), None)
-                asyncio.get_running_loop().create_task(c["claude_model"](name, target, e1))
-            await broadcast(g["app_subs"], {"type": "cc_switch", "sid": r, "engine": "codex" if going_gpt else "claude", "model": target})
-            return {"ok": True, "sid": r, "engine": "codex" if going_gpt else "claude", "model": target}
+                        v["tab"] = a
+                c["move_meta"](r, a)
+                if was and not (c["meta_items"]().get(a) or {}).get("title"):
+                    c["set_title"](a, was)
+                SWITCHING.add(a)
+                await broadcast(g["app_subs"], {"type": "cc_moved", "from": r, "to": a})
+                r = a
+            for t2, v in S["gpt"].items():
+                if v.get("tab") == r:
+                    v["open"] = False
+            save()
+            c["prefix"][r] = text
+            e1 = next((S["gpt"][x["sid"]].get("effort") for x in reversed(ss) if x["e"] == "codex" and x["sid"] in S["gpt"]), None)
+            asyncio.get_running_loop().create_task(c["claude_model"](name, target, e1))
+        await broadcast(g["app_subs"], {"type": "cc_switch", "sid": r, "engine": "codex" if going_gpt else "claude", "model": target})
+        return {"ok": True, "sid": r, "engine": "codex" if going_gpt else "claude", "model": target}
 
     async def run_pending(r):
         target = S["pend"].pop(r, None)
@@ -910,13 +993,14 @@ def register(app, g, c):
         await models_refresh()
         if t:
             if is_gpt(mid):
+                S["pend"].pop(r, None)
                 v = S["gpt"].setdefault(t, {"tab": r, "open": True})
                 v["model"] = mid
                 m = gpt_model(mid) or {}
                 if v.get("effort") and m.get("efforts") and v["effort"] not in m["efforts"]:
                     v["effort"] = m.get("default_effort")
                 save()
-                return {"ok": True, "model": mid, "confirmed": True}
+                return {"ok": True, "model": mid, "confirmed": True, "pending": running(t, "model", mid)}
             if TH.get(t, {}).get("turn"):
                 S["pend"][r] = mid
                 save()
@@ -937,7 +1021,7 @@ def register(app, g, c):
             raise HTTPException(status_code=400, detail="that model's efforts are " + ", ".join(m.get("efforts") or GPT_LEVELS))
         v["effort"] = lv
         save()
-        return {"ok": True, "level": lv, "confirmed": True}
+        return {"ok": True, "level": lv, "confirmed": True, "pending": running(t, "effort", lv)}
 
     def set_mode(sid, md):
         if md not in MODES:
@@ -945,7 +1029,13 @@ def register(app, g, c):
         t = on_gpt(sid)
         S["gpt"].setdefault(t, {"tab": root_of(sid), "open": True})["mode"] = md
         save()
-        return {"ok": True, "mode": md}
+        return {"ok": True, "mode": md, "pending": running(t, "mode", md)}
+
+    def running(t, k, now):
+        """A turn under way keeps the model, effort and permissions it started with (Codex takes them per turn): what is
+        picked meanwhile is for the next one. True when that is so."""
+        T = TH.get(t) or {}
+        return bool(T.get("turn") and (T.get("ran") or {}).get(k) not in (None, now))
 
     # ---------------- tabs ----------------
     def main_sid():
@@ -1027,6 +1117,21 @@ def register(app, g, c):
             raise HTTPException(status_code=400, detail="the main window stays open; pick a Claude model to go back")
         S["gpt"].setdefault(t, {})["open"] = False
         save()
+        T = TH.get(t)
+        if T:   # what it is doing stops with it, as when a window is closed
+            for Q in list(T["qq"]):
+                if not Q["fut"].done():
+                    Q["fut"].set_result(no_answer(Q))
+            if T["turn"]:
+                try:
+                    await rpc.request("turn/interrupt", {"threadId": t, "turnId": T["turn"]}, timeout=20)
+                    for _ in range(50):
+                        if not T["turn"]:
+                            break
+                        await asyncio.sleep(0.1)
+                except CodexError:
+                    pass
+            await end_commands(t, T)   # before it is let go: a thread no one holds is unloaded, and what it ran is out of reach
         try:
             await rpc.request("thread/unsubscribe", {"threadId": t}, timeout=10)
         except CodexError:
@@ -1056,7 +1161,7 @@ def register(app, g, c):
             out.update(tool=T["tool"], detail=T["detail"], tool_secs=int(now - T["tool_since"]))
         return out
 
-    # ---------------- usage: the miku relay's own records ----------------
+    # ---------------- usage: the model relay's own records ----------------
     UCACHE = {}
 
     def keeper():
@@ -1110,7 +1215,7 @@ def register(app, g, c):
             out = {"today": tally(db.execute(base + " group by e.model", (KEEPER_ALIAS, fmt(day))).fetchall(), pr),
                    "week": tally(db.execute(base + " group by e.model", (KEEPER_ALIAS, fmt(week))).fetchall(), pr)}
             if threads:
-                since = min([(TH.get(t) or {}).get("info", {}).get("createdAt") or 0 for t in threads] or [0])
+                since = min([(TH.get(t) or {}).get("info", {}).get("createdAt") or _id_time(t) for t in threads] or [0])
                 since_s = fmt(datetime.fromtimestamp(since, USER_TZ)) if since else fmt(week - timedelta(days=60))
                 qs = ",".join("?" * len(threads))
                 rows = db.execute(base + f" and (e.session_id in ({qs}) or e.parent_session_id in ({qs})) group by e.model",
@@ -1178,12 +1283,23 @@ def register(app, g, c):
         T = TH.get(t) or {}
         ctx = T.get("ctx") or {}
         q = await asyncio.to_thread(quota)
+        eff, md = v.get("effort") or m.get("default_effort"), mode_of(t)
+        pend = {"model": S["pend"][r]} if S["pend"].get(r) else {}
+        ran = (T.get("ran") or {}) if T.get("turn") else {}
+        if ran.get("model") and ran["model"] != mid and not pend:
+            pend["model"], mid = name_of(mid), ran["model"]
+            m = gpt_model(mid) or {}
+        if ran.get("effort") and ran["effort"] != eff:
+            pend["effort"], eff = eff, ran["effort"]
+        if ran.get("mode") and ran["mode"] != md:
+            pend["mode"], md = md, ran["mode"]
         return {"sid": r, "main": r == main_sid(), "online": rpc.connected, "engine": "codex",
-                "model": {"id": mid, "model": mid, "name": m.get("name") or mid}, "effort": v.get("effort") or m.get("default_effort"),
-                "efforts": m.get("efforts") or list(GPT_LEVELS), "mode": mode_of(t), "fast": None,
-                "pending": {"model": S["pend"][r]} if S["pend"].get(r) else {}, "models": all_models(),
-                "limits": q, "limits_at": max((x.get("seen") or 0 for x in q), default=None) or None, "plan": "miku",
-                "modes": [{"id": k, "name": k} for k in MODES], "probe_error": None if rpc.connected else "Codex isn't answering",
+                "model": {"id": mid, "model": mid, "name": m.get("name") or mid}, "effort": eff,
+                "efforts": m.get("efforts") or list(GPT_LEVELS), "mode": md, "fast": None,
+                "pending": pend, "models": all_models(),
+                "limits": q, "limits_at": max((x.get("seen") or 0 for x in q), default=None) or None, "plan": CODEX_PLAN,
+                "modes": [dict({"id": k, "name": k}, **({"desc": MODE_DESC[k]} if k in MODE_DESC else {})) for k in MODES],
+                "probe_error": None if rpc.connected else "Codex isn't answering",
                 "context": {"used_pct": round(100 * ctx["used"] / ctx["size"], 1), "size": ctx["size"], "used": ctx["used"]} if ctx.get("size") and ctx.get("used") else None}
 
     async def meter(sid):
@@ -1232,13 +1348,13 @@ def register(app, g, c):
         res = []
         for t in out:
             tid = t["id"]
-            r = root_of(tid)
-            if r != tid:   # part of a tab whose Claude session stands for it
+            r = root_of(tid)   # part of a tab: listed under the tab's id (its Claude session, when the list has that, stands for it)
+            if any(x["sid"] == r for x in res):
                 continue
-            res.append({"sid": tid, "started": _iso(t.get("createdAt")), "messages": 0, "first_text": str(t.get("preview") or "")[:80],
+            res.append({"sid": r, "started": _iso(t.get("createdAt")), "messages": 0, "first_text": str(t.get("preview") or "")[:80],
                         "last_text": "", "usage_tokens": 0, "cc_title": str(t.get("name") or "")[:80], "model": t.get("model") or "",
                         "last": _iso(t.get("updatedAt") or t.get("recencyAt")), "current": False, "open": tid in open_, "elsewhere": None,
-                        "readonly": False, "folder": "", "engine": "codex"})
+                        "readonly": False, "folder": "", "engine": engine_of(r)})
         SCACHE.update(at=time.time(), list=res)
         return res
 
@@ -1271,7 +1387,8 @@ def register(app, g, c):
         try:
             await say(main_sid(), body, [])
         except Exception as e:
-            print(f"[codex] a note for the main tab didn't go in: {e}")
+            print(f"[codex] a note for the main tab didn't go in, so it goes to the window: {e}")
+            return False
         return True
 
     async def startup():
@@ -1289,5 +1406,5 @@ def register(app, g, c):
             "compact": compact, "question": q_view, "answer": answer, "set_model": set_model, "set_effort": set_effort,
             "set_mode": set_mode, "open_new": open_new, "open_thread": open_thread, "close": close, "busy": busy,
             "state": state, "meter": meter, "window_info": window_info, "sessions": sessions, "rename": rename,
-            "route_note": route_note, "main_thread": main_thread, "models": models_refresh, "all_models": all_models,
+            "route_note": route_note, "main_thread": main_thread, "settle": settle, "unpend": unpend, "models": models_refresh, "all_models": all_models,
             "segs": segs, "rpc": rpc, "SWITCH_MARK": SWITCH_MARK, "title": title}
