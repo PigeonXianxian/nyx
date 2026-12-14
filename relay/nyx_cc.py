@@ -191,6 +191,10 @@ def register(app, g, x):
     side_pending = {}   # sid -> {"model": …, "effort": …} waiting for a side window to be quiet
     CX = {}   # the GPT tabs (nyx_codex.py), mounted at the end: a route asks CX["owns"](sid) and hands a GPT tab's request there
     prefix = Kept(data_dir / "cc_handover.json")   # sid -> the hand-over a Claude tab is given with your next message, after a switch back from GPT
+    # The channel needs a main process even after its conversation is closed.
+    # Keep its empty replacement off the tab strip while other tabs are open.
+    standby = Kept(data_dir / "cc_standby.json")
+    closing_main = None
     SWITCH_MARK, SWITCH_END = "(Nyx \u00b7 model switch)", "(Nyx \u00b7 end of the hand-over)"
 
     def gpt(sid):
@@ -973,7 +977,11 @@ def register(app, g, x):
                 pass
         d = meta_load()
         gids = {x["id"] for x in d["groups"]}
+        live = {w["sid"]: w for w in await asyncio.to_thread(windows_now) if w["sid"]}
+        ws = [dict(w) for w in ws if w["sid"] != standby.get("sid")]
         for w in ws:
+            w["open"] = w["sid"] in live
+            w["current"] = bool(live.get(w["sid"], {}).get("main"))
             it = d["items"].get(w["sid"]) or {}
             w["title"] = it.get("title") or w["cc_title"] or w["first_text"] or ""
             w["named"] = bool(it.get("title"))
@@ -1073,7 +1081,11 @@ def register(app, g, x):
                 meta_save(d)
             return {"ok": True, "sid": sid, "alongside": True, "engine": "codex"}
         if b.get("alongside"):
-            _, sid = await open_side()
+            sid = standby.get("sid")
+            if sid and sid == session_meta().get("sessionId") and not (read_log(sid) or {}).get("msgs"):
+                standby.pop("sid", None)
+            else:
+                _, sid = await open_side()
             if gid and SID_RE.match(sid):
                 d = meta_load()
                 d["items"].setdefault(sid, {})["group"] = gid
@@ -1325,7 +1337,54 @@ def register(app, g, x):
                         out.append(w)
             except Exception:
                 pass
+        old = closing_main
+        if old:
+            # Don't flash a blank tab or briefly turn the old GPT chat into a side tab.
+            return [old] + [w for w in out if not w["main"] and w["sid"] != old["sid"]]
+        parked = standby.get("sid")
+        if parked and any(w["main"] and w["sid"] == parked for w in out):
+            others = [w for w in out if w["sid"] != parked]
+            if any(w["sid"] for w in others) and not (logs.get(parked) or {}).get("msgs"):
+                return others
+            standby.pop("sid", None)   # last tab, or an incoming note has started a conversation
         return out
+
+    @app.post("/app/window/close")
+    async def window_close(request: Request):
+        """Close the named conversation. The channel gets a fresh, empty session with no hand-over."""
+        nonlocal closing_main
+        check_auth(request)
+        b = await request.json()
+        sid = str(b.get("sid") or "")
+        if backend() == "codex" or not SID_RE.fullmatch(sid):
+            raise HTTPException(status_code=404, detail="no such tab")
+        async with CX["tab_lock"](sid):
+            tab = next((w for w in await asyncio.to_thread(windows_now) if w["sid"] == sid), None)
+            if not tab:
+                raise HTTPException(status_code=404, detail="that tab is already closed")
+            if tab["main"]:
+                if b.get("confirmed") is not True:
+                    physical = await asyncio.to_thread(claude_busy, TMUX)
+                    if (physical.get("state") in ("busy", "waiting") or physical.get("asking") or held.get(sid)
+                            or (gpt(sid) and CX["busy"](sid).get("state") in ("busy", "waiting"))):
+                        raise HTTPException(status_code=409, detail="confirm_close")
+                closing_main = tab
+                try:
+                    # Move the channel first. If that fails, the GPT thread is still open.
+                    await x["claude_restart"](closing=sid)
+                    fresh = session_meta().get("sessionId")
+                    if not fresh or fresh == sid:
+                        raise HTTPException(status_code=503, detail="the new window isn't ready")
+                    standby["sid"] = fresh
+                    CX["unpend"](sid)
+                    if gpt(sid):
+                        await CX["close"](sid)
+                finally:
+                    closing_main = None
+                return {"ok": True, "window": TMUX}
+            if gpt(sid):
+                return {"ok": True, "window": await CX["close"](sid)}
+            return {"ok": True, "window": await close_side(sid)}
 
     @app.get("/app/cc/where")
     async def cc_where(request: Request):
@@ -1984,4 +2043,4 @@ def register(app, g, x):
         "ready": ready_sid, "say": say, "prefix": prefix, "claude_model": claude_model, "refresh": refresh}))
     if x.get("NOTE_ROUTE") is not None:   # while the main tab runs on GPT, the app's notes for the companion go to its thread
         x["NOTE_ROUTE"]["fn"], x["NOTE_ROUTE"]["will"] = CX["route_note"], CX["will_route"]
-    return {"enrich": enrich, "state": state, "codex": CX}
+    return {"enrich": enrich, "state": state, "codex": CX, "standby": standby}

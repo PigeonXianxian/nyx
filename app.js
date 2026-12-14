@@ -20,7 +20,7 @@
   // unread, the tabs that have said something since you last looked; adding: true while a new tab opens, or the sid of an
   // earlier session being opened in one.
   var CCMODE = false, view = "", liveSid = "", viewInfo = {}, tools = new Map(), carrying = false;
-  var wins = [], wmax = 5, wopen = 0, wstate = {}, unread = {}, adding = false, tabs = null;
+  var wins = [], wmax = 5, wopen = 0, wstate = {}, unread = {}, closing = {}, adding = false, tabs = null;
   var wroom = true, wroomWhy = "";   // whether the machine has room for one more window right now (the relay looks at its free memory), and if not, why
   var log = $("log"), text = $("text"), sendBtn = $("send");
 
@@ -223,12 +223,16 @@
   }
   function catchUp() {
     if (CCMODE && qcard) qcard.load();   // a question may have come or gone while the line was down
-    if (CCMODE) return view ? api("/app/cc/log?sid=" + view + "&after=" + lastId).then(function (d) { (d.messages || []).forEach(put); }).catch(function (e) { if (e.auth) logout(); }) : Promise.resolve();
+    if (CCMODE) return view ? api("/app/cc/log?sid=" + view + "&after=" + lastId).then(function (d) { if (d.sid === view) (d.messages || []).forEach(put); }).catch(function (e) { if (e.auth) logout(); }) : Promise.resolve();
     return api("/app/history?since=" + lastId + "&limit=200").then(function (d) { (d.messages || []).forEach(put); }).catch(function (e) { if (e.auth) logout(); });
   }
   /* ---------- Claude Code mode: which session is on the page ---------- */
   function ccLog(sid) {
-    return api("/app/cc/log?sid=" + encodeURIComponent(sid || "") + "&tail=200").then(function (d) { view = d.sid || sid; viewInfo = d; return d; });
+    var before = view;
+    return api("/app/cc/log?sid=" + encodeURIComponent(sid || "") + "&tail=200").then(function (d) {
+      if (view !== before) return null;   // a late response from the tab just closed or left
+      view = d.sid || sid; viewInfo = d; return d;
+    });
   }
   var parked = new Map();   // tab → your messages there that hadn't gone in when you left it
   function openView(sid) {   // show a session: an open tab to write in, or any other to read (and open in a tab if you like)
@@ -241,7 +245,7 @@
     if (qcard) { qcard.clear(); if (isLive(sid)) qcard.load(); }
     if (isLive(sid)) { try { localStorage.setItem("nyx_tab", sid); } catch (e) {} }
     if (moved && key) { loadMeter(); loadWin(); pollBusy(); }   // the gauge, the legend and the state line follow the tab
-    return ccLog(sid).then(function (d) { (d.messages || []).forEach(put); earlier(d.more); paintRo(); toBottom(); }).catch(function (e) { toast("Couldn't open it: " + e.message); });
+    return ccLog(sid).then(function (d) { if (!d) return; (d.messages || []).forEach(put); earlier(d.more); paintRo(); toBottom(); }).catch(function (e) { if (view === sid) toast("Couldn't open it: " + e.message); });
   }
   /* ---------- tabs: the windows open at once ---------- */
   function isLive(sid) { return !!sid && wins.some(function (w) { return w.sid === sid; }); }
@@ -256,7 +260,7 @@
   function paintTabs() {
     if (!tabs) return;
     tabs.paint({ on: CCMODE && !GROUP, wins: wins, view: view, reading: CCMODE && view && !isLive(view) ? { sid: view, title: viewInfo.title } : null, state: wstate,
-      unread: unread, opening: Math.max(wopen, adding === true ? 1 : 0), max: wmax, tight: !wroom, why: wroomWhy, ai: AI });
+      unread: unread, closing: closing, opening: Math.max(wopen, adding === true ? 1 : 0), max: wmax, tight: !wroom, why: wroomWhy, ai: AI });
   }
   function tabStates(list) {   // a tab that stops working while you're elsewhere has something for you
     if (!list) return;
@@ -272,8 +276,10 @@
     var fresh_ = wins.filter(function (w) { return was.indexOf(w.sid) < 0; });
     if (adding === true && fresh_.length && !fresh_[0].main) { adding = false; openView(fresh_[0].sid); return; }   // the new tab is up: go to it
     if (adding && adding !== true && isLive(adding)) adding = false;                                              // the earlier one is open in a tab now
-    var w0 = was.indexOf(view) >= 0 && !isLive(view) && view !== liveSid;
-    if (w0 && !carrying) { toast("That tab has closed. Its session stays in Sessions."); openView(liveSid || (wins[0] && wins[0].sid) || ""); return; }
+    if (wasLive && !isLive(view) && wins.length && !carrying) {
+      if (!closing[view]) toast("That tab has closed. Its session stays in Sessions.");
+      openView(wins[0].sid); return;
+    }
     paintRo();
   }
   function newTab(group) {   // + : another window alongside, with a fresh session
@@ -307,16 +313,24 @@
     });
   }
   function closeTab(sid) {
-    var w = winOf(sid); if (!w || w.main) return;
-    function go() {
-      api("/app/window/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sid: sid }) }).then(function () {
-        wins = wins.filter(function (x) { return x.sid !== sid; }); delete unread[sid];
-        if (view === sid) openView(liveSid || (wins[0] && wins[0].sid) || ""); else paintTabs();
-        toast("Closed. It stays in Sessions."); refreshLive();
-      }, function (e) { toast("Didn't close: " + e.message); });
+    var w = winOf(sid); if (!w || closing[sid]) return;
+    function confirmClose() {
+      ask.confirm("Close “" + (w.title || "this tab") + "”?", { body: "This stops its current work. The conversation stays in Sessions.", ok: "close it", danger: true })
+        .then(function (yes) { if (yes) go(true); });
     }
-    if (wstate[sid] === "busy" || wstate[sid] === "waiting") ask.confirm("Close “" + (w.title || "this tab") + "”?", { body: "It is in the middle of a turn; closing stops it there. The session stays in Sessions.", ok: "close it", danger: true }).then(function (yes) { if (yes) go(); });
-    else go();
+    function go(confirmed) {
+      if (!isLive(sid) || closing[sid]) return;
+      closing[sid] = true; paintRo();
+      api("/app/window/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sid: sid, confirmed: confirmed }) }).then(function () {
+        delete unread[sid]; toast("Closed. It stays in Sessions.");
+        return refreshLive();   // use the server's list, including a fresh chat if this was the last one
+      }, function (e) {
+        if (!confirmed && e.detail === "confirm_close") confirmClose();
+        else { toast("Didn't close: " + (e.detail || e.message)); refreshLive(); }
+      }).finally(function () { delete closing[sid]; paintRo(); });
+    }
+    if (wstate[sid] === "busy" || wstate[sid] === "waiting") confirmClose();
+    else go(false);
   }
   function earlier(more) {   // a "further back" mark at the head of the letter
     var b = $("earlier"); if (b) b.remove(); if (!more) return;
@@ -324,14 +338,14 @@
     b.onclick = function () {
       var first = null; byId.forEach(function (el, id) { if (first === null || id < first) first = id; });
       var h = log.scrollHeight;
-      api("/app/cc/log?sid=" + view + "&before=" + first + "&tail=200").then(function (d) { (d.messages || []).forEach(put); earlier(d.more); log.scrollTop += log.scrollHeight - h; });
+      api("/app/cc/log?sid=" + view + "&before=" + first + "&tail=200").then(function (d) { if (d.sid !== view) return; (d.messages || []).forEach(put); earlier(d.more); log.scrollTop += log.scrollHeight - h; });
     };
     log.insertBefore(b, log.firstChild);
   }
   function paintRo() {   // reading a session no window has open: say so, and offer to open it in a tab
     var ro = $("ro"), off = CCMODE && view && !isLive(view);
     if (!ro) { ro = document.createElement("div"); ro.id = "ro"; document.querySelector("footer.write").insertBefore(ro, document.querySelector("footer.write .line")); }
-    ro.hidden = !off; text.disabled = !!off; root.classList.toggle("reading", !!off);
+    ro.hidden = !off; text.disabled = !!off || !!closing[view]; root.classList.toggle("reading", !!off);
     paintTabs();
     if (!off) return;
     var away = viewInfo.elsewhere ? (viewInfo.elsewhere === "vscode" ? "open in VS Code right now" : "open in another Claude Code right now") : "";
@@ -366,7 +380,7 @@
     if (sid) { carrying = false; openingDone(); }
     if (follow) openView(sid); else paintRo();
   }
-  function refreshLive() { if (CCMODE) api("/app/cc/where").then(function (w) { setWins(w); liveTo((w && w.sid) || ""); }, function () {}); }
+  function refreshLive() { if (CCMODE) return api("/app/cc/where").then(function (w) { setWins(w); liveTo((w && w.sid) || ""); }, function () {}); }
   function carryOn(sid, elsewhere) {   // the window closes its session and opens this one (--resume); the page follows it
     if (carrying) { toast("Already opening it…"); return; }
     var away = elsewhere ? (elsewhere === "vscode" ? "open in VS Code right now" : "open in another Claude Code right now") : "";
@@ -830,6 +844,7 @@
   // goes out once they're up. If an image never makes it, nothing is sent and a tap retries just the missing ones.
   function send() {
     var t = text.value.trim(); if ((!t && !tray.length) || !key) return;
+    if (closing[view]) return;
     if (CCMODE && !isLive(view)) { toast("This is an earlier window — open it in a tab first"); return; }
     if (cc && !tray.length && t.charAt(0) === "/" && cc.slash(t)) { text.value = ""; grow(); return; }   // a / command the page or the window takes (cc.js)
     var items = tray.slice(), q = quote, tab = view;   // the tab it was written in, whichever is on the page when it is retried

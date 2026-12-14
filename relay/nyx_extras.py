@@ -888,7 +888,7 @@ def register(app, g):
         unit_path = next((l[len("Environment=PATH="):] for l in unit if l.startswith("Environment=PATH=")), None)   # where claude and bun live
         return cmd, unit_path
 
-    async def claude_restart(resume=""):
+    async def claude_restart(resume="", *, closing=""):
         """Closes the window and opens the next. If the next one doesn't come up, the old one is brought back and this raises 500."""
         if restart_lock.locked():
             raise HTTPException(status_code=409, detail="the window is already restarting")
@@ -901,6 +901,8 @@ def register(app, g):
             old = session_meta().get("sessionId", "")
             watch = await hold_watch_lock()
             try:
+                if closing and (closing != old or closing != session_meta().get("sessionId")):
+                    raise HTTPException(status_code=409, detail="the main window already changed")
                 await asyncio.to_thread(tmux, "kill-session", "-t", tgt(TMUX, False))
                 ctx.update(nudged_sid="", nudged_at=None)
                 await asyncio.sleep(1)
@@ -1121,19 +1123,6 @@ def register(app, g):
         await claude_restart(sid)
         return {"ok": True}
 
-    @app.post("/app/window/close")
-    async def window_close(request: Request):
-        """{sid}: close the side window that has it open (the main window stays)."""
-        check_auth(request)
-        if backend() == "codex":
-            raise HTTPException(status_code=404, detail="Claude Code only")
-        sid = str((await request.json()).get("sid") or "")
-        X = cc.get("codex")
-        if X and X["owns"](sid):
-            return {"ok": True, "window": await X["close"](sid)}
-        name = await close_side(sid)
-        return {"ok": True, "window": name}
-
     @app.get("/app/window/cmd")
     async def window_cmd_get(request: Request):
         """The Codex bridge asks for a waiting command (compact / new / switch) and clears it."""
@@ -1309,6 +1298,9 @@ def register(app, g):
         tab = sid or str(session_meta().get("sessionId") or "")
         gpt_tab = bool(X and tab and X["owns"](tab))
         st = await asyncio.to_thread(busy_all, "" if gpt_tab else sid)
+        parked = cc["standby"].get("sid")
+        if parked:
+            st["windows"] = [w for w in st["windows"] if w["sid"] != parked]
         if X:   # every tab's word: a GPT tab's from its thread (the main one too, while it is on GPT)
             for w in st["windows"]:
                 if X["owns"](w["sid"]):

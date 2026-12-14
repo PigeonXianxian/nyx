@@ -656,8 +656,8 @@ def register(app, g, c):
     # ---------------- what you write ----------------
     async def say(sid, text, atts):
         t = on_gpt(sid)
-        if not t:
-            raise HTTPException(status_code=404, detail="not a GPT tab")
+        if not t or not (S["gpt"].get(t) or {}).get("open"):
+            raise HTTPException(status_code=404, detail="that GPT tab is closed")
         T = await ensure(t)
         v = S["gpt"].setdefault(t, {"tab": root_of(sid), "open": True})
         inp = [{"type": "text", "text": text}] + [{"type": "localImage", "path": p} for p in atts]
@@ -1121,7 +1121,7 @@ def register(app, g, c):
         if not t:
             return None
         if r == main_sid():
-            raise HTTPException(status_code=400, detail="the main window stays open; pick a Claude model to go back")
+            raise HTTPException(status_code=409, detail="the channel hasn't moved to a fresh window yet")
         if S["pend"].pop(r, None):   # a switch picked mid-turn doesn't fire as the turn is stopped
             save()
         T = TH.get(t)
@@ -1143,6 +1143,7 @@ def register(app, g, c):
             if not await end_commands(t, T):   # before it is let go: a thread no one holds is unloaded, and what it ran is out of reach
                 raise HTTPException(status_code=502, detail="a command it ran didn't stop; the tab stays open — try again")
         S["gpt"].setdefault(t, {})["open"] = False
+        SCACHE["at"] = 0
         save()
         try:
             await rpc.request("thread/unsubscribe", {"threadId": t}, timeout=10)

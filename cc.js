@@ -445,7 +445,7 @@
         (w.last_text && w.last_text !== w.title ? '<span class="lx">' + esc(w.last_text) + "</span>" : "") + "</button>" +
         '<button type="button" class="more" data-a="row" aria-label="More for this session" aria-expanded="' + open_ + '"><i></i><i></i><i></i></button>' +
         (open_ ? '<div class="sa">' + (CC() && !w.open && !w.readonly ? '<button type="button" data-a="tab">open in a tab</button>' + (w.engine === "codex" ? "" : '<button type="button" data-a="carry">carry on in the main window</button>') : "") +
-          (CC() && w.open && !w.current ? '<button type="button" data-a="close">close its tab</button>' : "") + '<button type="button" data-a="rename">rename</button>' +
+          (CC() && w.open ? '<button type="button" data-a="close">close its tab</button>' : "") + '<button type="button" data-a="rename">rename</button>' +
           '<span class="fl"><em>group</em>' + [{ id: "", name: "none" }].concat(groups).map(function (g) { return '<button type="button" data-a="file" data-g="' + esc(g.id) + '"' + ((w.group || "") === g.id ? ' class="on"' : "") + ">" + esc(g.name) + "</button>"; }).join("") +
           '<button type="button" data-a="file" data-g="+" class="add">+ new</button></span>' + (w.open ? "" : '<button type="button" data-a="arch">' + (w.archived ? "unarchive" : "archive") + "</button>") + "</div>" : "") + "</div>";
     }

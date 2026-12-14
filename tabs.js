@@ -1,8 +1,8 @@
 /* Nyx — tabs at the head of the letter: one for each Claude Code window open at once (the relay keeps side windows next to
    the main one; relay/nyx_extras.py open_side). Index tabs, as in a notebook: the open one is of a piece with the page, the
    others stand behind it on the page's edge. The main window wears the eye; a tab that is working turns the star; one waiting
-   for a yes at the terminal shows a question mark; one that has said something you haven't read has a blue dot; × closes a
-   side window (its session stays in Sessions); + opens another, while there is room on the machine.
+   for a yes at the terminal shows a question mark; one that has said something you haven't read has a blue dot; × closes
+   a conversation (its session stays in Sessions); + opens another, while there is room on the machine.
    NyxTabs(o) → { paint(model) }        o: { host (the element the row goes before), pick(sid), close(sid), add() }
    model: { on, wins: [{sid, main, title, engine: "claude"|"codex", model}], view, reading: {sid, title} | null, state: {sid: "busy"|"idle"|"waiting"},
             unread: {sid: true}, opening: n, adding: bool, max: n, tight: bool (the machine is short of memory), why, ai: name } */
@@ -25,12 +25,13 @@
       if (el.hidden) return;
       var busyN = (m.opening || 0) + (m.adding ? 1 : 0), capped = m.wins.length + busyN >= m.max, full = capped || !!m.tight, h = "";
       m.wins.forEach(function (w) {
-        var st = m.state[w.sid] || "", on = w.sid === m.view, name = w.title || (w.main ? m.ai : "new window");
+        var st = m.state[w.sid] || "", on = w.sid === m.view, closing = m.closing && m.closing[w.sid];
+        var name = closing ? "closing…" : w.title || (w.main ? m.ai : "new window");
         h += '<div class="tab' + (on ? " on" : "") + (w.main ? " main" : "") + (st === "busy" ? " busy" : st === "waiting" ? " ask" : "") +
           (m.unread[w.sid] && !on ? " new" : "") + (w.title ? "" : " untitled") + '" data-sid="' + esc(w.sid) + '">' +
           '<button type="button" class="tb" data-a="pick" title="' + esc(name + (w.main ? " · the main window" : "") + (w.engine === "codex" && w.model ? " · " + w.model : "")) + '"' + (on ? ' aria-current="page"' : "") + ">" +
           (w.main ? EYE : "") + (w.engine === "codex" ? GPT : "") + '<i class="mk" aria-hidden="true"></i><span>' + esc(name) + "</span></button>" +
-          (w.main ? "" : '<button type="button" class="tx" data-a="close" aria-label="Close this tab">' + X + "</button>") + "</div>";
+          '<button type="button" class="tx" data-a="close" aria-label="Close this tab"' + (closing ? " disabled" : "") + ">" + X + "</button></div>";
       });
       if (m.reading) h += '<div class="tab on read" data-sid="' + esc(m.reading.sid) + '"><span class="tb"><em>reading</em><span>' + esc(m.reading.title || "an earlier window") + "</span></span></div>";
       for (var i = 0; i < busyN; i++) h += '<div class="tab wait"><span class="tb"><span>opening…</span></span></div>';
