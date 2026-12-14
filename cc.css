@@ -189,6 +189,10 @@
 .msg .body .bq{ display:block; padding-left:.8em; border-left:1px solid var(--river); color:var(--soft); }
 .msg .body hr{ border:0; height:1px; margin:.8em 0; background:var(--hair); }
 .msg .body .pg{ display:block; height:.6em; }
+/* Let wide displays scroll within the letter, with the left edge always reachable. */
+.katex{ letter-spacing:normal; overflow-wrap:normal; }
+.katex-display{ margin:.1em 0; padding:.6em 0; max-width:100%; overflow:auto hidden; }
+.katex-display > .katex{ width:max-content; min-width:100%; }
 /* further back; reading an earlier window */
 #earlier{ display:block; margin:10px 0 4px calc(var(--m) + 16px); padding:4px 0; border:0; background:none; color:var(--blue); font:italic 400 13.5px/1 var(--latin); letter-spacing:.08em; cursor:pointer; }
 #ro{ display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 14px; margin:0 0 6px; padding:8px 0 8px 14px; border-left:1px solid var(--blue); font:italic 400 13.5px/1.4 var(--latin); letter-spacing:.04em; color:var(--soft); }

@@ -159,6 +159,19 @@ class Kept(dict):
         return v
 
 
+def claude_models(entries):
+    """Model picker entries from Claude Code's initialize response."""
+    out = []
+    for m in entries:
+        v = str(m.get("value") or "")
+        if not v:
+            continue
+        out.append({"id": v, "model": m.get("resolvedModel") or v, "name": m.get("displayName") or v,
+                    "desc": m.get("description") or "", "efforts": [e for e in m.get("supportedEffortLevels") or [] if e in LEVELS],
+                    "fast": bool(m.get("supportsFastMode")), "more": bool(m.get("overflow"))})
+    return out
+
+
 def register(app, g, x):
     """x: the locals of nyx_extras.register (tmux, session_meta, claude_busy, claude_restart, window_model …)."""
     check_auth, broadcast, now_iso = g["check_auth"], g["broadcast"], g["now_iso"]
@@ -265,16 +278,7 @@ def register(app, g, x):
                 pass
 
     def models():
-        ini = probe["init"] or {}
-        out = []
-        for m in ini.get("models") or []:
-            v = str(m.get("value") or "")
-            if not v:
-                continue
-            out.append({"id": v, "model": m.get("resolvedModel") or v, "name": m.get("displayName") or v,
-                        "desc": m.get("description") or "", "efforts": [e for e in m.get("supportedEffortLevels") or [] if e in LEVELS],
-                        "fast": bool(m.get("supportsFastMode")), "more": v.startswith("claude-")})
-        return out
+        return claude_models((probe["init"] or {}).get("models") or [])
 
     def limits():
         rl = (probe["usage"] or {}).get("rate_limits") or {}

@@ -49,12 +49,55 @@
     var codes = [];
     s = s.replace(/`([^`\n]+)`/g, function (all, c) { codes.push(c); return "\u0000" + (codes.length - 1) + "\u0000"; });
     s = s.replace(/\*\*([^*\n]+?)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[\s).,;:!?]|$)/g, "$1<i>$2</i>")
-      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s\u0000]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
       .replace(/(^|[^"'>=])(https?:\/\/[^\s<\u0000\u3000-\u9fff\uff00-\uffef]+[^\s<\u0000.,;:!?)\]'"，。！？）\u3000-\u9fff\uff00-\uffef])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
     return s.replace(/\u0000(\d+)\u0000/g, function (all, i) { return "<code>" + codes[+i] + "</code>"; });
   }
+  // Reserve TeX before escaping, splitting lines or parsing tables. Only KaTeX's
+  // output goes back into the HTML, after Markdown has finished making links.
+  function mathTokens(src, formulas) {
+    src = String(src || "").replace(/\u0000/g, "");
+    if (!window.katex || !/\\[[(]|\$/.test(src)) return src;
+    var ends = { "\\[": "\\]", "\\(": "\\)", "$$": "$$", "$": "$" };
+    function prose(s) {
+      var tokens = /`+[^`\n]+`+|https?:\/\/[^\s<>"`\u3000-\u9fff\uff00-\uffef]+|\\[\\$[(]|\$\$?/g;
+      var out = "", start = 0, m;
+      while ((m = tokens.exec(s))) {
+        var left = m[0], right = ends[left];
+        if (!right) continue;   // code, URL, escaped dollar or backslash
+        var block = left === "\\[" || left === "$$", from = tokens.lastIndex;
+        if (left === "$" && /\s/.test(s[from])) continue;
+        for (var i = from; i < s.length && i - from < 16384; i++) {
+          if (!block && s[i] === "\n") break;
+          if (left !== right && s.startsWith(left, i)) break;
+          if (s.startsWith(right, i)) {
+            if (left === "$" && (/\s/.test(s[i - 1]) || /[\d$]/.test(s[i + 1]))) break;
+            var tex = s.slice(from, i).trim();
+            if (!tex) break;
+            tokens.lastIndex = i + right.length;
+            try {
+              var html = window.katex.renderToString(tex, { displayMode: block, trust: false, strict: "ignore", maxSize: 20, maxExpand: 1000 });
+              out += s.slice(start, m.index) + "\u0000" + (block ? "D" : "M") + formulas.length + "\u0000";
+              formulas.push(html);
+              start = tokens.lastIndex;
+            } catch (_) { /* Incomplete or invalid TeX stays in the escaped text. */ }
+            break;
+          }
+          if (s[i] === "\\") i++;  // escaped delimiter or a TeX line break
+        }
+      }
+      return out + s.slice(start);
+    }
+    // Keep whole fenced blocks, even an unfinished one in a streaming reply.
+    var fenced = false;
+    return src.split(/(^[ \t]*```[^\n]*)/m).map(function (part, i) {
+      if (i % 2) { fenced = !fenced; return part; }
+      return fenced ? part : prose(part);
+    }).join("");
+  }
   function md(src) {
-    var lines = esc(String(src || "")).split("\n"), out = [], code = null, table = null;
+    var formulas = [], text = mathTokens(src, formulas);
+    var lines = esc(text).split("\n"), out = [], code = null, table = null;
     function flushTable() {   // a markdown table as a ruled table: the head row in small capitals, a hairline under each row
       if (!table) return;
       var rows = table.filter(function (r) { return !/^\|?[\s:|-]+\|?$/.test(r); }).map(function (r) { return r.replace(/^\||\|$/g, "").split("|").map(function (c) { return inline(c.trim()); }); });
@@ -72,6 +115,7 @@
       flushTable();
       var m;
       if (!ln.trim()) out.push({ gap: 1 });
+      else if (/^\s*\u0000D\d+\u0000\s*$/.test(ln)) out.push({ b: 1, h: ln.trim() });
       else if ((m = /^(#{1,4})\s+(.*)$/.exec(ln))) out.push({ b: 1, h: '<b class="h h' + m[1].length + '">' + inline(m[2]) + "</b>" });
       else if (/^\s*(-{3,}|\*{3,})\s*$/.test(ln)) out.push({ b: 1, h: "<hr>" });
       else if ((m = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/.exec(ln))) out.push({ b: 1, h: '<span class="li" style="--d:' + Math.min(4, Math.floor(m[1].length / 2)) + '"><i>' + (/\d/.test(m[2]) ? m[2] : "·") + "</i>" + inline(m[3]) + "</span>" });
@@ -86,7 +130,7 @@
       if (prev && !prev.gap && !prev.b && !x.b) h += "<br>";
       h += x.h; prev = x;
     });
-    return h;
+    return h.replace(/\u0000[DM](\d+)\u0000/g, function (_, i) { return formulas[+i]; });
   }
 
   var ask = window.NyxAsk || { confirm: function (q, o) { return Promise.resolve(confirm(q + (o && o.body ? "\n\n" + o.body : ""))); },
@@ -534,4 +578,14 @@
     return { paint: paint, meter: meter, input: input, key: key, slash: slash, sessions: sessions, files: files, close: close, setModel: setModel };
   };
   window.NyxCC.md = md;
+  // Plain chat bubbles have their own links, stickers and line breaks. Format
+  // each text fragment separately so no HTML can be inserted into an attribute.
+  window.NyxCC.plainMath = function (src, format) {
+    var formulas = [], text = mathTokens(src, formulas);
+    if (!formulas.length) return format(text);
+    return text.replace(/\r?\n?(\u0000D\d+\u0000)\r?\n?/g, "$1")
+      .split(/\u0000[DM](\d+)\u0000/g).map(function (part, i) {
+        return i % 2 ? formulas[+part] : format(part);
+      }).join("");
+  };
 })();

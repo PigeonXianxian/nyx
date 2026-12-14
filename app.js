@@ -383,6 +383,9 @@
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   var STK = /\[(?:sticker|表情)[:：]([^\]\n]{1,40})\]/g;
   function rich(s) {
+    return window.NyxCC && NyxCC.plainMath ? NyxCC.plainMath(s, richText) : richText(s);
+  }
+  function richText(s) {
     var short = C.home === "eye" && (s || "").length < 60 && ((s || "").match(/\n/g) || []).length === 1;   // 构成: one break in a short line is a pause, drawn as a blue dot
     return esc(s || "")
       .replace(STK, function (all, name) { return C.stickers ? '<img class="stk" alt="' + name + '" src="' + C.stickers + encodeURIComponent(name) + '.png" data-n="' + encodeURIComponent(name) + '">' : all; }).replace(/https?:\/\/[^\s<\u3000-\u9fff\uff00-\uffef]+[^\s<.,;:!?)\]'"，。！？）\u3000-\u9fff\uff00-\uffef]/g, function (u) { return '<a href="' + u + '" target="_blank" rel="noopener">' + u + "</a>"; }).replace(/\n/g, short ? '<i class="nl"></i>' : "<br>");
