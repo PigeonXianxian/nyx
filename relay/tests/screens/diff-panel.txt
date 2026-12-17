@@ -1,0 +1,50 @@
+                                                                                                              │                                                                                       ✕
+ ▐▛███▛█   Claude Code v2.1.351                                                                               │
+▝▜██████▀  Haiku 5.5 · Claude Ultra                                                                           │
+ ▝▝   ▝▝   /var/tmp/nyx-qtest                                                                                 │
+                                                                                                              │
+▎ [✻] [✻] [✻] · Share Claude Code and earn $10 in usage credits · /passes                                     │
+                                                                                                              │
+❯ /diff                                                                                                       │
+  ⎿  Diff panel shown                                                                                         │
+                                                                                                              │
+❯ Run exactly this bash command and nothing else: echo hi > /var/tmp/nyx-qtest/c.txt                          │
+                                                                                                              │
+● Writing "hi" to c.txt in the nyx-qtest directory                                                            │
+  ⎿  $ echo hi > /var/tmp/nyx-qtest/c.txt                                                                     │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │                                No changes this session
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+ Bash command                                                                                                 │
+ Write "hi" to c.txt in the nyx-qtest directory                                                               │
+                                                                                                              │
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌│
+ echo hi > /var/tmp/nyx-qtest/c.txt                                                                           │
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌│
+                                                                                                              │
+ Do you want to proceed?                                                                                      │
+ ❯ 1. Yes                                                                                                     │
+   2. Yes, and always allow access to /var/tmp/nyx-qtest from this project                                    │
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you                                  │
+   4. No                                                                                                      │
+                                                                                                              │
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel                                            │

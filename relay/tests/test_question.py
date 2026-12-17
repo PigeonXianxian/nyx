@@ -5,7 +5,7 @@ import unittest
 
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE.parent))
-from nyx_question import box_text, input_box, read_dialog  # noqa: E402
+from nyx_question import box_text, input_box, read_dialog, side_cut  # noqa: E402
 
 
 def screen(name):
@@ -189,6 +189,57 @@ class ReadDialog(unittest.TestCase):
         self.assertEqual(box_text(screen("idle.txt")), "")
         self.assertEqual(box_text(screen("before-question.txt")), "23nuts")
         self.assertIsNone(box_text(screen("permission.txt")))
+
+
+class DiffPanel(unittest.TestCase):
+    """2.1.351: the diff panel (/diff) beside the transcript. Its words stood on the box's lines and changed as it
+    refreshed, so every tap on the page came back "the question changed" (2026-12-17)."""
+
+    def clean(self, q):
+        for t in q["text"] + [{"t": o["label"] + o["desc"]} for o in q["options"]] + [{"t": q["hint"]}]:
+            self.assertNotIn("│", t["t"])
+            self.assertNotRegex(t["t"], r"Diff unavailable|git diff|No changes this session|file changed|\s{4,}")
+
+    def test_panel_with_a_side(self):
+        q = read_dialog(screen("diff-panel.txt"))
+        self.clean(q)
+        self.assertEqual(q["text"][0]["t"], "Bash command")
+        self.assertEqual([o["label"] for o in q["options"]][::3], ["Yes", "No"])
+        self.assertEqual(q["hint"], "tab to amend · ctrl+x r to report unwanted prompt · esc to cancel")
+        # the panel refreshes: what it says is no part of the question
+        a = screen("diff-panel.txt")
+        self.assertEqual(q["sig"], read_dialog(a.replace("No changes this session", "    Loading diff…      "))["sig"])
+
+    def test_panel_listing_files(self):
+        a = screen("diff-panel-files.txt")
+        q = read_dialog(a)
+        self.clean(q)
+        self.assertIn("echo there > /var/tmp/nyx-qtest/d.txt", [t["t"] for t in q["text"]])
+        b = a.replace("│1 file changed", "│2 files changed").replace("│c.txt", "│d.txt")
+        self.assertEqual(q["sig"], read_dialog(b)["sig"])
+
+    def test_panel_without_a_side(self):
+        # no │, only "Diff unavailable / Couldn't read the git diff…" in the middle of it, over the box's own lines
+        a = screen("diff-panel-bare.txt")
+        q = read_dialog(a)
+        self.clean(q)
+        self.assertEqual(q["text"][:2], [{"t": "Bash command", "on": False}, {"t": "Look for the cached Canvas pages", "on": False}])
+        self.assertTrue(q["text"][4]["t"].startswith("cd ~/Library/Caches/Microsoft\\ Edge") and len(q["text"][4]["t"]) > 400)
+        self.assertEqual([o["label"] for o in q["options"]], ["Yes", "Yes, and don't ask again for: find:*", "No"])
+        # the notice comes and goes, and stands over other lines of the box as it moves: the question is the same
+        lines = a.splitlines()
+        gone = "\n".join(l.split("   Diff unavailable")[0].split("   Couldn't read")[0].rstrip() for l in lines)
+        lower = lines[:]
+        lower[30] += " " * 40 + "Diff unavailable"
+        lower[31] += " " * 30 + "Couldn't read the git diff — it will retry on the next change"
+        lower = "\n".join(l.split("   Diff unavailable")[0].rstrip() if i in (22, 23) else l for i, l in enumerate(lower))
+        for b in (gone, lower):
+            self.assertEqual(q["sig"], read_dialog(b)["sig"])
+
+    def test_no_panel_nothing_cut(self):
+        for n in ("permission.txt", "question.txt", "review.txt", "claude-code-box.txt", "session-paused.txt", "tall-review.txt"):
+            lines = screen(n).splitlines()
+            self.assertEqual(side_cut([l.rstrip() for l in lines]), [l.rstrip() for l in lines], n)
 
 
 if __name__ == "__main__":

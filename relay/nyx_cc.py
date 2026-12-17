@@ -1646,6 +1646,17 @@ def register(app, g, x):
             if not q:
                 raise HTTPException(status_code=409, detail="there's no question up any more")
             if b.get("sig") and b["sig"] != q["sig"]:
+                # what the page had and what the window shows now, the last few times: a question that keeps "changing"
+                # under every tap (the diff panel's words did, 2026-12-17) is found by what differs between them
+                try:
+                    f = data_dir / "question-409.json"
+                    seen = json.loads(f.read_text()) if f.exists() else []
+                    was = (asked.get(tab) or {}).get("q")
+                    seen = (seen + [{"at": time.time(), "sid": tab, "page": b["sig"], "page_q": was if was and was.get("sig") == b["sig"] else None,
+                                     "now": q, "pane": capture(0, name)}])[-5:]
+                    f.write_text(json.dumps(seen, ensure_ascii=False))
+                except Exception:
+                    pass
                 await tell_question(name, tab, q)
                 raise HTTPException(status_code=409, detail="the question has changed; look again")
             send = lambda *a: asyncio.to_thread(tmux, "send-keys", "-t", tgt(name), *a)

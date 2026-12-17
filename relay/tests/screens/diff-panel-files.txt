@@ -1,0 +1,50 @@
+                                                                                                              │                                                                                       ✕
+ ▐▛███▛█   Claude Code v2.1.351                                                                               │1 file changed
+▝▜██████▀  Haiku 5.5 · Claude Ultra                                                                           │
+ ▝▝   ▝▝   /var/tmp/nyx-qtest                                                                                 │c.txt
+                                                                                                              │
+▎ [✻] [✻] [✻] · Share Claude Code and earn $10 in usage credits · /passes                                     │────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                              │c.txt (untracked)
+❯ /diff                                                                                                       │────────────────────────────────────────────────────────────────────────────────────────
+  ⎿  Diff panel shown                                                                                         │New file not yet staged.
+                                                                                                              │Run `git add :/c.txt` to see line counts.
+❯ Run exactly this bash command and nothing else: echo hi > /var/tmp/nyx-qtest/c.txt                          │
+                                                                                                              │
+  Ran 1 shell command                                                                                         │
+                                                                                                              │
+● I ran echo hi > /var/tmp/nyx-qtest/c.txt. It completed with no output, so c.txt in that directory now       │
+  contains hi.                                                                                                │
+                                                                                                              │
+✻ Cogitated for 3s · done 12:38 AM                                                                            │
+                                                                                                              │
+❯ Run exactly this bash command and nothing else: echo there > /var/tmp/nyx-qtest/d.txt                       │
+                                                                                                              │
+  Writing "there" to d.txt in the nyx-qtest directory                                                         │
+  ⎿  $ echo there > /var/tmp/nyx-qtest/d.txt                                                                  │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+                                                                                                              │
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+ Bash command                                                                                                 │
+ Write "there" to d.txt in the nyx-qtest directory                                                            │
+                                                                                                              │
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌│
+ echo there > /var/tmp/nyx-qtest/d.txt                                                                        │
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌│
+                                                                                                              │
+ Do you want to proceed?                                                                                      │
+ ❯ 1. Yes                                                                                                     │
+   2. Yes, and always allow access to /var/tmp/nyx-qtest from this project                                    │
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you                                  │
+   4. No                                                                                                      │
+                                                                                                              │
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel                                            │

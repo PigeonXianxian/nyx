@@ -49,6 +49,61 @@ def cells(s):
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in s)
 
 
+EDGE = re.compile(r"^[─━▔═╌]{12,}")   # a box's rule, from the window's left edge
+
+
+def at_cell(s, c):
+    """(what lies left of column c, the character at column c or "" past the line's end)."""
+    n = 0
+    for i, ch in enumerate(s):
+        if n >= c:
+            return s[:i], ch
+        n += 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+    return s, ""
+
+
+def side_cut(lines):
+    """Claude Code (2.1.351) can keep a pane beside the transcript on a wide window: the diff panel (/diff), the files
+    changed and their hunks, or "Diff unavailable / Couldn't read the git diff — it will retry on the next change" in the
+    middle of it, with a │ down its left side or, in some of its states, none. Its words stand on the same screen lines as a
+    box's, change as it refreshes, and every tap on the page came back "the question changed". The transcript and any box in
+    it end where the box's own rules end (they run from the left edge across the whole of its column); that column is where
+    the pane begins, and what stands from there on is cut away. With no rule to go by, a │ standing at one column on most
+    lines is the pane's side. A line that runs across that column (the input box's rules, a status line) is left whole."""
+    width = max((cells(l) for l in lines), default=0)
+    ends = {}
+    for l in lines:
+        m = EDGE.match(l)
+        if not m:
+            continue
+        e, tail = cells(m[0]), l[m.end():]
+        if 40 <= e <= width - 8 and (not tail.strip() or tail.startswith("│") or tail.startswith("   ")):
+            ends.setdefault(e, []).append(tail.startswith("│"))
+    col = None
+    if ends:
+        e, sides = max(ends.items(), key=lambda kv: len(kv[1]))
+        col = e if len(sides) >= 2 or any(sides) or len(ends) == 1 else None
+    if col is None:   # a pane with a side and no rule on the screen (a box as tall as the window)
+        seen = {}
+        for l in lines:
+            n = 0
+            for ch in l:
+                if ch == "│":
+                    seen[n] = seen.get(n, 0) + 1
+                n += 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        full = [l for l in lines if l.strip()]
+        c, k = max(seen.items(), key=lambda kv: kv[1], default=(0, 0))
+        if 40 <= c <= width - 8 and k >= max(8, 0.6 * len(full)):
+            col = c
+    if col is None:
+        return lines
+    out = []
+    for l in lines:
+        left, ch = at_cell(l, col)
+        out.append(left.rstrip() if ch in ("│", " ") else l)
+    return out
+
+
 def input_box(lines):
     """The input box is at the foot: a ─── rule, the ❯ line, the lines its words run on to (a long message wraps; a
     picture adds an "[image] …" line), and the closing rule near the foot, with no key hints of a question under it or in it.
@@ -75,7 +130,7 @@ def read_dialog(pane, raw=False):
      enter: what Enter does, in the foot's own word ("select", "continue", "confirm"), does: what a tap on the ❯ row does
      ("toggle" with Space, "adjust" with ← →, "enter"), above: lines of a tall box scrolled off its top, sig}
     raw: a screen with no input box and no box the reader knows is given too, as it stands ({…, raw: True}: every key)."""
-    lines = [l.rstrip() for l in (pane or "").splitlines()]
+    lines = side_cut([l.rstrip() for l in (pane or "").splitlines()])
     while lines and not lines[-1].strip():
         lines.pop()
     if not lines or input_box(lines):
