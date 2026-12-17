@@ -307,12 +307,18 @@ def register(app, g, x):
 
     # ---------------- what the window is in right now ----------------
     def statusline(sid):
-        """The status-line file, if the last window to draw was this one: (data, mtime)."""
-        try:
-            d = json.loads(USAGE_FILE.read_text(encoding="utf-8"))
-            return (d, USAGE_FILE.stat().st_mtime) if sid and d.get("session_id") == sid else ({}, 0)
-        except (OSError, ValueError):
-            return {}, 0
+        """This window's status line: (data, mtime). Each window's own copy (statusline-usage.sh keeps one per session);
+        failing that the shared file, if the last window to draw was this one. Read from the shared file alone, every window
+        but the last to draw had no status line, and its effort fell through to settings.json's default for the model."""
+        own = USAGE_FILE.parent / "by-session" / (sid + ".json") if re.fullmatch(r"[0-9a-f-]{36}", sid or "") else None
+        for f in ([own] if own else []) + [USAGE_FILE]:
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                if sid and d.get("session_id") == sid:
+                    return d, f.stat().st_mtime
+            except (OSError, ValueError):
+                continue
+        return {}, 0
 
     def mtime(p):
         try:
@@ -354,6 +360,16 @@ def register(app, g, x):
         p = tmux(*a)
         return p.stdout if p.returncode == 0 else None
 
+    def start_effort(name=TMUX):
+        """--effort on the command line the window's Claude Code was started with (start-channel.sh passes it)."""
+        try:
+            pid = tmux("display-message", "-p", "-t", tgt(name), "#{pane_pid}").stdout.strip()
+            argv = Path(f"/proc/{int(pid)}/cmdline").read_bytes().decode(errors="replace").split("\0")
+            i = argv.index("--effort")
+            return argv[i + 1] if argv[i + 1] in LEVELS else None
+        except (OSError, ValueError, IndexError):
+            return None
+
     def window_state(name=TMUX):
         main = name == TMUX
         sid = str(session_meta(name).get("sessionId") or "")
@@ -389,6 +405,8 @@ def register(app, g, x):
             effort = m and m.group(1)
         if not effort:
             effort = (read(effort_file) if main else (mine.get("effort") or ("",))[0]) or None
+        if not effort:   # the level the window was started with
+            effort = start_effort(name)
         if not effort:
             try:
                 ms = json.loads(SETTINGS.read_text()).get("modelSettings") or {}
